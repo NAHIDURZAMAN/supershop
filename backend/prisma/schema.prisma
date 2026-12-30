@@ -71,6 +71,9 @@ model Business {
   held           HeldSale[]
   returns        SaleReturn[]
   audit          AuditLog[]
+  loyaltyEarn  Decimal  @default(1) @db.Decimal(8, 2)
+  loyaltyValue Decimal  @default(1) @db.Decimal(8, 2)
+  tables       String[] @default([])
 }
 
 model Role {
@@ -101,6 +104,7 @@ model User {
   createdAt    DateTime @default(now())
   sales        Sale[]   @relation("cashier")
   voided       Sale[]   @relation("voider")
+  branchId String?
 }
 
 model Category {
@@ -138,6 +142,11 @@ model PaymentMethod {
   active     Boolean  @default(true)
   position   Int
 
+  accountNo     String  @default("")
+  accountName   String  @default("")
+  instructions  String  @default("")
+  qrUrl         String?
+  showOnReceipt Boolean @default(false)
   @@unique([businessId, name])
 }
 
@@ -181,6 +190,18 @@ model Product {
   movements  StockMovement[]
   bought     PurchaseItem[]
 
+  wholesalePrice    Decimal      @default(0) @db.Decimal(12, 3)
+  packName          String       @default("")
+  packSize          Decimal      @default(0) @db.Decimal(14, 3)
+  serialTracked     Boolean      @default(false)
+  warrantyMonths    Int          @default(0)
+  batchTracked      Boolean      @default(false)
+  bundle            Boolean      @default(false)
+  needsPrescription Boolean      @default(false)
+  parts             BundleItem[] @relation("bundle")
+  partOf            BundleItem[] @relation("part")
+  batches           Batch[]
+  branchStock       BranchStock[]
   @@unique([businessId, nameKey])
   @@unique([businessId, barcode])
 }
@@ -227,6 +248,11 @@ model Sale {
   voidedById    String?
   items         SaleItem[]
 
+  branchId     String?
+  tableName    String  @default("")
+  prescription String  @default("")
+  pointsEarned Int     @default(0)
+  pointsUsed   Int     @default(0)
   @@unique([businessId, memoNo])
   @@unique([businessId, clientKey])
   @@index([businessId, date])
@@ -249,6 +275,8 @@ model SaleItem {
   product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
   productId String?
 
+  serials       String[]  @default([])
+  warrantyUntil DateTime? @db.Date
   @@index([saleId])
 }
 
@@ -266,6 +294,9 @@ model Customer {
   payments   Payment[]
   held       HeldSale[]
 
+  wholesale       Boolean @default(false)
+  discountPercent Decimal @default(0) @db.Decimal(5, 2)
+  points          Int     @default(0)
   @@index([businessId, name])
 }
 
@@ -303,6 +334,7 @@ model Purchase {
   items      PurchaseItem[]
   payments   Payment[]
 
+  branchId String?
   @@unique([businessId, number])
 }
 
@@ -316,6 +348,8 @@ model PurchaseItem {
   quantity   Decimal  @db.Decimal(14, 3)
   unitCost   Decimal  @db.Decimal(14, 3)
   returned   Decimal  @default(0) @db.Decimal(14, 3)
+  batchNo String    @default("")
+  expiry  DateTime? @db.Date
 }
 
 /// Every change of stock, with where it came from. Product.stock is their sum.
@@ -333,6 +367,7 @@ model StockMovement {
   userName   String   @default("")
   createdAt  DateTime @default(now())
 
+  branchId String?
   @@index([businessId, createdAt])
   @@index([productId])
 }
@@ -360,6 +395,7 @@ model Payment {
   supplierId String?
   supplier   Supplier? @relation(fields: [supplierId], references: [id])
 
+  branchId String?
   @@index([businessId, date])
   @@index([businessId, userId, createdAt])
 }
@@ -379,6 +415,7 @@ model Expense {
   createdAt  DateTime  @default(now())
   voidedAt   DateTime?
 
+  branchId String?
   @@index([businessId, date])
 }
 
@@ -396,6 +433,7 @@ model Shift {
   countedCash  Decimal?  @db.Decimal(14, 3)
   note         String    @default("")
 
+  branchId String?
   @@index([businessId, userId])
 }
 
@@ -413,6 +451,8 @@ model HeldSale {
   userName   String
   createdAt  DateTime  @default(now())
 
+  tableName String  @default("")
+  branchId  String?
   @@index([businessId, kind])
 }
 
@@ -447,4 +487,65 @@ model AuditLog {
   createdAt  DateTime @default(now())
 
   @@index([businessId, createdAt])
+}
+
+model BundleItem {
+  bundleId  String
+  productId String
+  quantity  Decimal @db.Decimal(14, 3)
+  bundle    Product @relation("bundle", fields: [bundleId], references: [id], onDelete: Cascade)
+  product   Product @relation("part", fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([bundleId, productId])
+}
+
+/// Stock of one lot, for goods with a batch number or expiry date.
+model Batch {
+  id         String    @id @default(uuid())
+  businessId String
+  productId  String
+  branchId   String?
+  batchNo    String    @default("")
+  expiry     DateTime? @db.Date
+  quantity   Decimal   @default(0) @db.Decimal(14, 3)
+  createdAt  DateTime  @default(now())
+  product    Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, productId])
+}
+
+model Branch {
+  id         String        @id @default(uuid())
+  businessId String
+  name       String
+  address    String        @default("")
+  phone      String        @default("")
+  active     Boolean       @default(true)
+  createdAt  DateTime      @default(now())
+  stock      BranchStock[]
+
+  @@unique([businessId, name])
+}
+
+model BranchStock {
+  branchId  String
+  productId String
+  quantity  Decimal @default(0) @db.Decimal(14, 3)
+  branch    Branch  @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([branchId, productId])
+}
+
+model KitchenTicket {
+  id         String   @id @default(uuid())
+  businessId String
+  branchId   String?
+  tableName  String   @default("")
+  items      Json
+  status     String   @default("new")
+  userName   String
+  createdAt  DateTime @default(now())
+
+  @@index([businessId, status])
 }

@@ -10,6 +10,7 @@ import { businessRoutes } from "./business.js";
 import { expenseRoutes, shiftRoutes } from "./cash.js";
 import { dataRoutes } from "./data.js";
 import { inventoryRoutes } from "./inventory.js";
+import { kitchenRoutes } from "./kitchen.js";
 import { customerRoutes, supplierRoutes } from "./parties.js";
 import { purchaseRoutes } from "./purchases.js";
 import { reportRoutes } from "./reports.js";
@@ -34,7 +35,7 @@ app.use("/api/products", signedIn, productRoutes);
 app.use("/api/sales", signedIn, salesRoutes);
 app.use("/api/users", signedIn, userRoutes);
 app.use("/api/roles", signedIn, roleRoutes);
-for (const [path, router] of Object.entries({ held: heldRoutes, customers: customerRoutes, suppliers: supplierRoutes, purchases: purchaseRoutes, inventory: inventoryRoutes, expenses: expenseRoutes, shifts: shiftRoutes, reports: reportRoutes, data: dataRoutes })) {
+for (const [path, router] of Object.entries({ held: heldRoutes, customers: customerRoutes, suppliers: supplierRoutes, purchases: purchaseRoutes, inventory: inventoryRoutes, expenses: expenseRoutes, shifts: shiftRoutes, reports: reportRoutes, data: dataRoutes, kitchen: kitchenRoutes })) {
   app.use(`/api/${path}`, signedIn, router);
 }
 app.use("/api", (_req, _res, next) => next(new HttpError(404, "Not found")));

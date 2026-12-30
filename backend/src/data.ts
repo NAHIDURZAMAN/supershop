@@ -33,6 +33,9 @@ dataRoutes.get("/export", async (req, res) => {
     stockMovements: await prisma.stockMovement.findMany({ where }),
     expenses: await prisma.expense.findMany({ where }),
     shifts: await prisma.shift.findMany({ where }),
+    branches: await prisma.branch.findMany({ where, include: { stock: true } }),
+    batches: await prisma.batch.findMany({ where }),
+    bundles: await prisma.bundleItem.findMany({ where: { bundle: where } }),
   };
   await audit(req, "data.export", "");
   ok(res, data);

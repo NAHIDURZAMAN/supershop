@@ -16,6 +16,8 @@ const contact = z
     notes: text(1000).default(""),
   })
   .strict();
+/** Customers can also have a price level and a standing discount. */
+const customerFields = contact.extend({ wholesale: z.boolean().optional(), discountPercent: z.number().min(0).max(100).optional() }).strict();
 const payment = z.object({ methodId: z.uuid("Choose a payment method"), amount: amount.positive("Enter the amount"), reference: text(60).default("") });
 
 export const customerRoutes = Router();
@@ -30,15 +32,15 @@ customerRoutes.get("/", async (req, res) => {
   ]);
   ok(res, list.map(({ businessId: _b, ...c }) => {
     const s = sums.find((x) => x.customerId === c.id);
-    return { ...c, purchases: num(s?._sum.total), due: num(s?._sum.due), memos: s?._count ?? 0 };
+    return { ...c, discountPercent: num(c.discountPercent), purchases: num(s?._sum.total), due: num(s?._sum.due), memos: s?._count ?? 0 };
   }));
 });
 customerRoutes.post("/", need("customers.manage"), async (req, res) => {
-  const made = await prisma.customer.create({ data: { ...parse(contact, req.body), businessId: businessId(req) } });
+  const made = await prisma.customer.create({ data: { ...parse(customerFields, req.body), businessId: businessId(req) } });
   ok(res, made, 201);
 });
 customerRoutes.patch("/:id", need("customers.manage"), async (req, res) => {
-  const { count } = await prisma.customer.updateMany({ where: { id: idOf(req.params.id), businessId: businessId(req) }, data: parse(contact, req.body) });
+  const { count } = await prisma.customer.updateMany({ where: { id: idOf(req.params.id), businessId: businessId(req) }, data: parse(customerFields, req.body) });
   if (!count) throw new HttpError(404, "Customer not found");
   ok(res, null);
 });
@@ -72,7 +74,7 @@ customerRoutes.post("/:id/pay", need("customers.manage"), async (req, res) => {
       if (part <= 0) break;
       await tx.sale.update({ where: { id: sale.id }, data: { due: { decrement: part }, paid: { increment: part } } });
       await tx.payment.create({
-        data: { businessId: business.id, kind: "due", amount: part, method: method.name, isCash: method.isCash, reference: input.reference, date: day(todayFor(business)), userId: user.id, saleId: sale.id, customerId: id },
+        data: { businessId: business.id, branchId: sessionOf(req).branchId, kind: "due", amount: part, method: method.name, isCash: method.isCash, reference: input.reference, date: day(todayFor(business)), userId: user.id, saleId: sale.id, customerId: id },
       });
       left = money(business, left - part);
     }

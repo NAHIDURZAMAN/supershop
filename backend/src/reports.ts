@@ -1,7 +1,7 @@
 /** Figures for the dashboard and reports, all worked out from the records. */
 import { Router } from "express";
 import { need, sessionOf } from "./auth.js";
-import { day, dayText, num, period, todayFor } from "./common.js";
+import { day, dayText, inBranch, num, period, todayFor } from "./common.js";
 import { prisma } from "./db.js";
 import type { Business } from "./generated/prisma/client.js";
 import { ok } from "./http.js";
@@ -19,14 +19,14 @@ function group<T>(rows: T[], key: (r: T) => string, values: (r: T) => Record<str
   return [...out].map(([name, sum]) => ({ name, ...sum })) as ({ name: string } & Record<string, number>)[];
 }
 
-async function report(business: Business, from: string, to: string) {
+async function report(business: Business, from: string, to: string, branch: { branchId?: string }) {
   const businessId = business.id;
   const date = { gte: day(from), lte: day(to) };
   const [sales, returns, payments, expenses, products] = await Promise.all([
-    prisma.sale.findMany({ where: { businessId, date, voidedAt: null }, include: { items: { include: { product: { select: { categoryId: true, parent: { select: { categoryId: true } } } } } }, cashier: { select: { name: true } } } }),
-    prisma.saleReturn.findMany({ where: { businessId, date } }),
-    prisma.payment.findMany({ where: { businessId, date } }),
-    prisma.expense.findMany({ where: { businessId, date, voidedAt: null } }),
+    prisma.sale.findMany({ where: { businessId, ...branch, date, voidedAt: null }, include: { items: { include: { product: { select: { categoryId: true, parent: { select: { categoryId: true } } } } } }, cashier: { select: { name: true } } } }),
+    prisma.saleReturn.findMany({ where: { businessId, date, ...(branch.branchId && { sale: branch }) } }),
+    prisma.payment.findMany({ where: { businessId, ...branch, date } }),
+    prisma.expense.findMany({ where: { businessId, ...branch, date, voidedAt: null } }),
     prisma.category.findMany({ where: { businessId } }),
   ]);
   const categoryOf = (id: string | null | undefined) => products.find((c) => c.id === id)?.name ?? "—";
@@ -70,7 +70,7 @@ reportRoutes.use(need("reports.view"));
 
 reportRoutes.get("/", async (req, res) => {
   const { from, to } = period(req);
-  ok(res, { from, to, ...(await report(sessionOf(req).business, from, to)) });
+  ok(res, { from, to, ...(await report(sessionOf(req).business, from, to, inBranch(req))) });
 });
 
 reportRoutes.get("/dashboard", async (req, res) => {
@@ -78,14 +78,16 @@ reportRoutes.get("/dashboard", async (req, res) => {
   const businessId = business.id;
   const today = todayFor(business);
   const [month, stocked, customers, dues, recent] = await Promise.all([
-    report(business, addDays(today, -29), today),
-    prisma.product.findMany({ where: { businessId, deletedAt: null, variants: { none: {} } }, include: { parent: { select: { name: true } }, lines: { where: { sale: { date: { gte: day(addDays(today, -29)) }, voidedAt: null } }, take: 1, select: { id: true } } } }),
+    report(business, addDays(today, -29), today, inBranch(req)),
+    prisma.product.findMany({ where: { businessId, deletedAt: null, variants: { none: {} } }, include: { branchStock: true, parent: { select: { name: true } }, lines: { where: { sale: { ...inBranch(req), date: { gte: day(addDays(today, -29)) }, voidedAt: null } }, take: 1, select: { id: true } } } }),
     prisma.customer.count({ where: { businessId } }),
-    prisma.sale.aggregate({ where: { businessId, voidedAt: null }, _sum: { due: true } }),
+    prisma.sale.aggregate({ where: { businessId, ...inBranch(req), voidedAt: null }, _sum: { due: true } }),
     prisma.auditLog.findMany({ where: { businessId }, orderBy: { createdAt: "desc" }, take: 8 }),
   ]);
   const named = (p: (typeof stocked)[number]) => (p.parent ? `${p.parent.name} - ${p.variant}` : p.name);
-  const tracked = stocked.filter((p) => p.trackStock);
+  const { viewBranch } = sessionOf(req);
+  const tracked = stocked.filter((p) => p.trackStock).map((p) => (viewBranch ? { ...p, stock: p.branchStock.find((b) => b.branchId === viewBranch)?.quantity ?? p.stock.mul(0) } : p));
+  const soon = await prisma.batch.findMany({ where: { businessId, ...inBranch(req), quantity: { gt: 0 }, expiry: { lte: day(addDays(today, 30)) }, product: { deletedAt: null } }, include: { product: { select: { name: true } } }, orderBy: { expiry: "asc" }, take: 20 });
   const sales = (since: string) => round(month.byDay.filter((d) => d.name >= since).reduce((t, d) => t + d.sales, 0));
   const todayRow = month.byDay.find((d) => d.name === today);
   ok(res, {
@@ -97,6 +99,7 @@ reportRoutes.get("/dashboard", async (req, res) => {
     methods: month.byMethod,
     lowStock: tracked.filter((p) => num(p.stock) <= num(p.minStock)).map((p) => ({ name: named(p), stock: num(p.stock) })).slice(0, 20),
     slow: stocked.filter((p) => p.active && !p.lines.length).map(named).slice(0, 10),
+    expiring: soon.map((b) => ({ name: b.product.name, batchNo: b.batchNo, expiry: dayText(b.expiry!), quantity: num(b.quantity) })),
     products: stocked.length,
     customers,
     stockValue: round(tracked.reduce((t, p) => t + Math.max(num(p.stock), 0) * num(p.costPrice), 0)),

@@ -1,7 +1,7 @@
 import { Router, type Request } from "express";
 import { z } from "zod";
 import { need, sessionOf } from "./auth.js";
-import { amount, audit, day, dayText, idOf, isoDate, methodFor, money, num, quantity, text, todayFor } from "./common.js";
+import { amount, audit, day, dayText, idOf, inBranch, isoDate, methodFor, money, num, quantity, text, todayFor } from "./common.js";
 import { prisma } from "./db.js";
 import type { Prisma } from "./generated/prisma/client.js";
 import { HttpError, ok, parse } from "./http.js";
@@ -9,9 +9,9 @@ import { moveStock } from "./stock.js";
 
 export const purchaseInclude = { supplier: { select: { name: true } }, items: true } satisfies Prisma.PurchaseInclude;
 export const presentPurchase = (p: Prisma.PurchaseGetPayload<{ include: typeof purchaseInclude }>) => ({
-  id: p.id, number: p.number, supplierId: p.supplierId, supplier: p.supplier.name, status: p.status, date: dayText(p.date),
+  id: p.id, branchId: p.branchId, number: p.number, supplierId: p.supplierId, supplier: p.supplier.name, status: p.status, date: dayText(p.date),
   reference: p.reference, note: p.note, total: num(p.total), paid: num(p.paid),
-  items: p.items.map((i) => ({ id: i.id, productId: i.productId, name: i.name, quantity: num(i.quantity), unitCost: num(i.unitCost), returned: num(i.returned) })),
+  items: p.items.map((i) => ({ id: i.id, productId: i.productId, name: i.name, quantity: num(i.quantity), unitCost: num(i.unitCost), returned: num(i.returned), batchNo: i.batchNo, expiry: i.expiry ? dayText(i.expiry) : null })),
 });
 
 const schema = z
@@ -21,7 +21,7 @@ const schema = z
     reference: text(60).default(""),
     note: text(500).default(""),
     status: z.enum(["ordered", "received"]),
-    items: z.array(z.object({ productId: z.uuid(), quantity, unitCost: amount })).min(1, "Add at least one product").max(300),
+    items: z.array(z.object({ productId: z.uuid(), quantity, unitCost: amount, batchNo: text(40).default(""), expiry: isoDate.nullable().default(null) })).min(1, "Add at least one product").max(300),
     paid: amount.default(0),
     methodId: z.uuid().optional(),
   })
@@ -34,12 +34,12 @@ async function find(req: Request) {
 }
 
 /** The goods arrive: stock goes up, and the cost is remembered for profit. */
-async function receive(tx: Prisma.TransactionClient, req: Request, purchase: { id: string; number: number; items: { productId: string; quantity: Prisma.Decimal; unitCost: Prisma.Decimal }[] }) {
+async function receive(tx: Prisma.TransactionClient, req: Request, purchase: { id: string; number: number; branchId: string | null; items: { productId: string; quantity: Prisma.Decimal; unitCost: Prisma.Decimal; batchNo: string; expiry: Date | null }[] }) {
   const { business, user } = sessionOf(req);
   for (const item of purchase.items) {
     // Buying a product means counting it from now on.
     await tx.product.update({ where: { id: item.productId }, data: { costPrice: item.unitCost, trackStock: true } });
-    await moveStock(tx, { businessId: business.id, productId: item.productId, quantity: num(item.quantity), type: "purchase", refId: purchase.id, note: `P${purchase.number}`, userName: user.name });
+    await moveStock(tx, { businessId: business.id, branchId: purchase.branchId, productId: item.productId, quantity: num(item.quantity), type: "purchase", refId: purchase.id, note: `P${purchase.number}`, userName: user.name }, false, item);
   }
 }
 
@@ -54,7 +54,7 @@ async function pay(tx: Prisma.TransactionClient, req: Request, purchase: { id: s
   const { count } = await tx.purchase.updateMany({ where: { id: purchase.id, paid: { lte: total.minus(value) } }, data: { paid: { increment: value } } });
   if (!count) throw new HttpError(422, "That is more than is due.");
   await tx.payment.create({
-    data: { businessId: business.id, kind: "purchase", amount: -value, method: method.name, isCash: method.isCash, date: day(todayFor(business)), userId: user.id, purchaseId: purchase.id, supplierId: purchase.supplierId },
+    data: { businessId: business.id, branchId: sessionOf(req).branchId, kind: "purchase", amount: -value, method: method.name, isCash: method.isCash, date: day(todayFor(business)), userId: user.id, purchaseId: purchase.id, supplierId: purchase.supplierId },
   });
 }
 
@@ -62,7 +62,7 @@ export const purchaseRoutes = Router();
 purchaseRoutes.use(need("purchases.manage"));
 
 purchaseRoutes.get("/", async (req, res) => {
-  const list = await prisma.purchase.findMany({ where: { businessId: sessionOf(req).business.id }, include: purchaseInclude, orderBy: { number: "desc" }, take: 500 });
+  const list = await prisma.purchase.findMany({ where: { businessId: sessionOf(req).business.id, ...inBranch(req) }, include: purchaseInclude, orderBy: { number: "desc" }, take: 500 });
   ok(res, list.map(presentPurchase));
 });
 
@@ -71,18 +71,18 @@ purchaseRoutes.post("/", async (req, res) => {
   const { business } = sessionOf(req);
   if (!(await prisma.supplier.count({ where: { id: input.supplierId, businessId: business.id } }))) throw new HttpError(422, "Choose a supplier");
   const ids = [...new Set(input.items.map((i) => i.productId))];
-  const products = await prisma.product.findMany({ where: { id: { in: ids }, businessId: business.id, deletedAt: null }, include: { parent: { select: { name: true } } } });
+  const products = await prisma.product.findMany({ where: { id: { in: ids }, businessId: business.id, deletedAt: null, bundle: false }, include: { parent: { select: { name: true } } } });
   if (products.length !== ids.length) throw new HttpError(422, "Choose the products again");
   const items = input.items.map((i) => {
     const p = products.find((x) => x.id === i.productId)!;
-    return { ...i, name: p.parent ? `${p.parent.name} - ${p.variant}` : p.name };
+    return { ...i, expiry: i.expiry ? day(i.expiry) : null, name: p.parent ? `${p.parent.name} - ${p.variant}` : p.name };
   });
   const total = money(business, items.reduce((s, i) => s + money(business, i.quantity * i.unitCost), 0));
   const made = await prisma.$transaction(async (tx) => {
     const { nextPurchaseNo } = await tx.business.update({ where: { id: business.id }, data: { nextPurchaseNo: { increment: 1 } }, select: { nextPurchaseNo: true } });
     const { items: _i, paid: _p, methodId: _m, date, ...data } = input;
     const purchase = await tx.purchase.create({
-      data: { ...data, date: day(date), number: nextPurchaseNo - 1, businessId: business.id, total, items: { create: items } },
+      data: { ...data, date: day(date), number: nextPurchaseNo - 1, businessId: business.id, branchId: sessionOf(req).branchId, total, items: { create: items } },
       include: purchaseInclude,
     });
     if (purchase.status === "received") await receive(tx, req, purchase);
@@ -123,7 +123,7 @@ purchaseRoutes.post("/:id/return", async (req, res) => {
       const { count } = await tx.purchaseItem.updateMany({ where: { id: item.id, returned: item.returned }, data: { returned: { increment: r.quantity } } });
       if (!count) throw new HttpError(409, "This purchase has changed. Check it again.");
       value += r.quantity * num(item.unitCost);
-      await moveStock(tx, { businessId: business.id, productId: item.productId, quantity: -r.quantity, type: "purchase_return", refId: purchase.id, note: `P${purchase.number}`, userName: user.name });
+      await moveStock(tx, { businessId: business.id, branchId: purchase.branchId, productId: item.productId, quantity: -r.quantity, type: "purchase_return", refId: purchase.id, note: `P${purchase.number}`, userName: user.name });
     }
     await tx.purchase.update({ where: { id: purchase.id }, data: { total: { decrement: money(business, value) } } });
     await audit(req, "purchase.return", `P${purchase.number}: ${money(business, value)}`, tx);

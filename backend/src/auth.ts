@@ -19,6 +19,10 @@ export interface Session {
   user: User & { role: Role };
   business: Business;
   permissions: Permission[];
+  /** With branches on: where this request records things. */
+  branchId: string | null;
+  /** With branches on: which branch lists and reports show; null for all. */
+  viewBranch: string | null;
 }
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -43,6 +47,7 @@ export const presentUser = (user: User & { role: Role }) => ({
   isOwner: user.role.isOwner,
   permissions: permissionsOf(user.role),
   active: user.active,
+  branchId: user.branchId,
 });
 
 export function startSession(res: Response, user: User) {
@@ -65,7 +70,17 @@ export const signedIn: RequestHandler = async (req, _res, next) => {
   const found = await prisma.user.findUnique({ where: { id: claims.sub }, include: { role: true, business: true } });
   if (!found?.active || found.tokenVersion !== claims.v) return next(new HttpError(401, "Please sign in"));
   const { business, ...user } = found;
-  req.session = { user, business, permissions: permissionsOf(user.role) };
+  let branchId: string | null = null;
+  let viewBranch: string | null = null;
+  if (business.modules.includes("branches")) {
+    const branches = await prisma.branch.findMany({ where: { businessId: business.id, active: true }, orderBy: { createdAt: "asc" }, select: { id: true } });
+    const asked = String(req.headers["x-branch"] ?? "");
+    // Someone tied to a branch sees and records only there.
+    const chosen = user.branchId ?? branches.find((b) => b.id === asked)?.id;
+    branchId = chosen ?? branches[0]?.id ?? null;
+    viewBranch = user.branchId ?? (asked === "all" ? null : branchId);
+  }
+  req.session = { user, business, permissions: permissionsOf(user.role), branchId, viewBranch };
   next();
 };
 

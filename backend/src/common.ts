@@ -21,6 +21,12 @@ export const day = (date: string) => new Date(`${date}T00:00:00Z`);
 export const dayText = (date: Date) => date.toISOString().slice(0, 10);
 export const todayFor = (business: Business) => dateIn(business.timeZone);
 
+/** Limits a list to the branch being looked at; everything when branches are off or "all" is chosen. */
+export const inBranch = (req: Request) => {
+  const { viewBranch } = sessionOf(req);
+  return viewBranch ? { branchId: viewBranch } : {};
+};
+
 /** Rounds money to the business's decimals. */
 export const money = (business: Business, value: number) => toMinor(value, business.decimals) / 10 ** business.decimals;
 export const num = (value: Prisma.Decimal | null | undefined) => value?.toNumber() ?? 0;

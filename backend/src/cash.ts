@@ -2,7 +2,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { need, sessionOf } from "./auth.js";
-import { amount, audit, day, dayText, idOf, isoDate, methodFor, money, num, period, text, todayFor } from "./common.js";
+import { amount, audit, day, dayText, idOf, inBranch, isoDate, methodFor, money, num, period, text, todayFor } from "./common.js";
 import { prisma } from "./db.js";
 import type { Expense, Shift } from "./generated/prisma/client.js";
 import { HttpError, ok, parse } from "./http.js";
@@ -16,7 +16,7 @@ expenseRoutes.get("/", async (req, res) => {
   const { from, to } = period(req);
   const businessId = sessionOf(req).business.id;
   const [list, used] = await Promise.all([
-    prisma.expense.findMany({ where: { businessId, date: { gte: day(from), lte: day(to) } }, orderBy: [{ date: "desc" }, { createdAt: "desc" }] }),
+    prisma.expense.findMany({ where: { businessId, ...inBranch(req), date: { gte: day(from), lte: day(to) } }, orderBy: [{ date: "desc" }, { createdAt: "desc" }] }),
     prisma.expense.findMany({ where: { businessId }, distinct: ["category"], select: { category: true }, take: 100 }),
   ]);
   ok(res, { expenses: list.map(presentExpense), categories: used.map((u) => u.category).sort() });
@@ -28,7 +28,7 @@ expenseRoutes.post("/", async (req, res) => {
   const date = input.date ?? todayFor(business);
   if (date > todayFor(business)) throw new HttpError(422, "The date can't be in the future.");
   const made = await prisma.expense.create({
-    data: { businessId: business.id, category: input.category, amount: money(business, input.amount), note: input.note, date: day(date), method: method.name, isCash: method.isCash, userId: user.id, userName: user.name },
+    data: { businessId: business.id, branchId: sessionOf(req).branchId, category: input.category, amount: money(business, input.amount), note: input.note, date: day(date), method: method.name, isCash: method.isCash, userId: user.id, userName: user.name },
   });
   ok(res, presentExpense(made), 201);
 });
@@ -74,7 +74,7 @@ shiftRoutes.post("/open", async (req, res) => {
   await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${user.id}))`;
     if (await tx.shift.count({ where: { userId: user.id, closedAt: null } })) throw new HttpError(409, "Your shift is already open.");
-    await tx.shift.create({ data: { businessId: business.id, userId: user.id, userName: user.name, openingCash: money(business, openingCash) } });
+    await tx.shift.create({ data: { businessId: business.id, branchId: sessionOf(req).branchId, userId: user.id, userName: user.name, openingCash: money(business, openingCash) } });
   });
   ok(res, null, 201);
 });

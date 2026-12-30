@@ -26,6 +26,10 @@ async function roleFor(req: Request, id: string) {
 const idOf = (value: unknown) => parse(z.uuid("Not found"), value);
 const name = z.string().trim().min(1, "Enter the name").max(80);
 
+async function checkBranch(req: Request, id: string | null | undefined) {
+  if (id && !(await prisma.branch.count({ where: { id, businessId: sessionOf(req).business.id } }))) throw new HttpError(422, "Choose a branch");
+}
+
 export const userRoutes = Router();
 userRoutes.use(need("users.manage"));
 
@@ -34,8 +38,9 @@ userRoutes.get("/", async (req, res) => {
   ok(res, users.map(presentUser));
 });
 userRoutes.post("/", async (req, res) => {
-  const input = parse(z.object({ username, name, password, roleId: z.uuid("Choose a role") }), req.body);
+  const input = parse(z.object({ username, name, password, roleId: z.uuid("Choose a role"), branchId: z.uuid().nullable().default(null) }), req.body);
   await roleFor(req, input.roleId);
+  await checkBranch(req, input.branchId);
   const { password: plain, ...data } = input;
   const passwordHash = await bcrypt.hash(plain, 12);
   const user = await unique("That username is taken.", () =>
@@ -45,7 +50,7 @@ userRoutes.post("/", async (req, res) => {
 });
 userRoutes.patch("/:id", async (req, res) => {
   const id = idOf(req.params.id);
-  const input = parse(z.object({ name, roleId: z.uuid(), active: z.boolean(), password }).partial().strict(), req.body);
+  const input = parse(z.object({ name, roleId: z.uuid(), active: z.boolean(), password, branchId: z.uuid().nullable() }).partial().strict(), req.body);
   const { business, user: me } = sessionOf(req);
   const target = await prisma.user.findFirst({ where: { id, businessId: business.id }, include: { role: true } });
   if (!target) throw new HttpError(404, "User not found");
@@ -54,6 +59,7 @@ userRoutes.patch("/:id", async (req, res) => {
   if (id === me.id && (input.active === false || (input.roleId && input.roleId !== me.roleId))) throw new HttpError(422, "You can't remove your own access.");
   if (id === me.id && input.password) throw new HttpError(422, "Change your own password from your account.");
   if (input.roleId) await roleFor(req, input.roleId);
+  await checkBranch(req, input.branchId);
   const { password: plain, ...data } = input;
   const updated = await prisma.user.update({
     where: { id },

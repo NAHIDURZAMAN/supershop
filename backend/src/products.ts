@@ -28,6 +28,15 @@ const fields = {
   minStock: z.number().min(0).max(1_000_000),
   parentId: z.uuid().nullable(),
   variant: z.string().trim().max(60),
+  wholesalePrice: z.number().nonnegative().max(99_999_999),
+  packName: z.string().trim().max(20),
+  packSize: z.number().min(0).max(100_000),
+  serialTracked: z.boolean(),
+  warrantyMonths: z.number().int().min(0).max(240),
+  batchTracked: z.boolean(),
+  needsPrescription: z.boolean(),
+  /** The things inside a bundle; empty for an ordinary product. */
+  parts: z.array(z.object({ productId: z.uuid(), quantity: z.number().positive().max(10_000) })).max(30),
 };
 const createSchema = z
   .object({
@@ -46,13 +55,25 @@ const createSchema = z
     minStock: fields.minStock.default(0),
     parentId: fields.parentId.default(null),
     variant: fields.variant.default(""),
+    wholesalePrice: fields.wholesalePrice.default(0),
+    packName: fields.packName.default(""),
+    packSize: fields.packSize.default(0),
+    serialTracked: fields.serialTracked.default(false),
+    warrantyMonths: fields.warrantyMonths.default(0),
+    batchTracked: fields.batchTracked.default(false),
+    needsPrescription: fields.needsPrescription.default(false),
+    parts: fields.parts.default([]),
+    /** Lot of the opening stock. */
+    batchNo: z.string().trim().max(40).default(""),
+    expiry: z.iso.date().optional(),
     /** Stock on hand when the product is first entered. */
     openingStock: z.number().min(0).max(1_000_000).default(0),
   })
   .strict();
 const updateSchema = z.object(fields).partial().strict();
 
-const present = (p: Product) => ({
+type Row = Product & { parts?: { productId: string; quantity: Prisma.Decimal }[]; branchStock?: { quantity: Prisma.Decimal }[] };
+const present = (p: Row) => ({
   id: p.id,
   name: p.name,
   searchText: p.searchText,
@@ -68,7 +89,17 @@ const present = (p: Product) => ({
   costPrice: p.costPrice.toNumber(),
   weighed: p.weighed,
   trackStock: p.trackStock,
-  stock: p.stock.toNumber(),
+  // With a branch chosen, its own stock.
+  stock: p.branchStock ? (p.branchStock[0]?.quantity.toNumber() ?? 0) : p.stock.toNumber(),
+  wholesalePrice: p.wholesalePrice.toNumber(),
+  packName: p.packName,
+  packSize: p.packSize.toNumber(),
+  serialTracked: p.serialTracked,
+  warrantyMonths: p.warrantyMonths,
+  batchTracked: p.batchTracked,
+  bundle: p.bundle,
+  needsPrescription: p.needsPrescription,
+  parts: (p.parts ?? []).map((x) => ({ productId: x.productId, quantity: x.quantity.toNumber() })),
   minStock: p.minStock.toNumber(),
   parentId: p.parentId,
   variant: p.variant,
@@ -128,28 +159,39 @@ export const productRoutes = Router();
 productRoutes.get("/", async (req, res) => {
   const all = req.query.manage === "true" && can(req, "products.manage");
   const products = await prisma.product.findMany({
+    include: { parts: true, ...(sessionOf(req).viewBranch && { branchStock: { where: { branchId: sessionOf(req).viewBranch! } } }) },
     where: { businessId: sessionOf(req).business.id, deletedAt: null, ...(all ? {} : { active: true }) },
     orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
   });
   ok(res, products.map(present));
 });
 
+/** A bundle is made of this business's ordinary products; it holds no stock of its own. */
+async function checkParts(businessId: string, self: string | null, parts: { productId: string }[]) {
+  const ids = [...new Set(parts.map((p) => p.productId))];
+  if (ids.length !== parts.length || (self && ids.includes(self))) throw new HttpError(422, "Check the things in the bundle");
+  const found = await prisma.product.count({ where: { id: { in: ids }, businessId, deletedAt: null, bundle: false } });
+  if (found !== ids.length) throw new HttpError(422, "Check the things in the bundle");
+}
+
 async function create(req: Request, input: z.output<typeof createSchema>, db: Prisma.TransactionClient) {
   const { business, user } = sessionOf(req);
   const businessId = business.id;
   const last = await db.product.aggregate({ where: { businessId }, _max: { sortOrder: true } });
-  const { openingStock, ...data } = input;
+  const { openingStock, parts, batchNo, expiry, ...data } = input;
+  const bundle = parts.length > 0;
   const product = await db.product.create({
-    data: { ...data, trackStock: data.trackStock || openingStock > 0, businessId, nameKey: keyFor(data.name, data.parentId, data.variant), sortOrder: (last._max.sortOrder ?? 0) + 1 },
+    data: { ...data, bundle, parts: { create: parts }, trackStock: !bundle && (data.trackStock || openingStock > 0 || data.batchTracked), businessId, nameKey: keyFor(data.name, data.parentId, data.variant), sortOrder: (last._max.sortOrder ?? 0) + 1 },
   });
-  await moveStock(db, { businessId, productId: product.id, quantity: openingStock, type: "opening", userName: user.name });
-  return db.product.findUniqueOrThrow({ where: { id: product.id } });
+  if (!bundle) await moveStock(db, { businessId, branchId: sessionOf(req).branchId, productId: product.id, quantity: openingStock, type: "opening", userName: user.name }, false, { batchNo, expiry: expiry ? new Date(`${expiry}T00:00:00Z`) : null });
+  return db.product.findUniqueOrThrow({ where: { id: product.id }, include: { parts: true } });
 }
 
 productRoutes.post("/", need("products.manage"), async (req, res) => {
   const input = parse(createSchema, req.body);
   await check(req, input);
   await checkParent(sessionOf(req).business.id, input.parentId, input.variant);
+  await checkParts(sessionOf(req).business.id, null, input.parts);
   const product = await unique(TAKEN, () => prisma.$transaction((tx) => create(req, input, tx)));
   ok(res, present(product), 201);
 });
@@ -163,7 +205,19 @@ productRoutes.patch("/:id", need("products.manage"), async (req, res) => {
   if (parentId && (await prisma.product.count({ where: { parentId: before.id, deletedAt: null } }))) throw new HttpError(422, "This product has variants of its own");
   await checkParent(before.businessId, parentId, input.variant ?? before.variant);
   const nameKey = keyFor(input.name ?? before.name, parentId, input.variant ?? before.variant);
-  const product = await unique(TAKEN, () => prisma.product.update({ where: { id: before.id }, data: { ...input, nameKey } }));
+  const { parts, ...data } = input;
+  if (parts) await checkParts(before.businessId, before.id, parts);
+  const product = await unique(TAKEN, () =>
+    prisma.product.update({
+      where: { id: before.id },
+      data: { ...data, nameKey, ...(parts && { bundle: parts.length > 0, parts: { deleteMany: {}, create: parts } }), ...(parts?.length && { trackStock: false }), ...(data.batchTracked && { trackStock: true }) },
+      include: { parts: true },
+    }),
+  );
+  // Stock already on the shelf becomes the first lot.
+  if (data.batchTracked && !before.batchTracked && product.stock.toNumber() > 0) {
+    await prisma.batch.create({ data: { businessId: before.businessId, productId: before.id, branchId: sessionOf(req).branchId, quantity: product.stock } });
+  }
   if (input.unitPrice !== undefined && input.unitPrice !== before.unitPrice.toNumber()) await audit(req, "product.price", `${before.name}: ${before.unitPrice.toNumber()} -> ${input.unitPrice}`);
   ok(res, present(product));
 });
@@ -234,6 +288,8 @@ productRoutes.delete("/:id", need("products.manage"), async (req, res) => {
   const product = await find(req);
   const family = [product.id, ...(await prisma.product.findMany({ where: { parentId: product.id }, select: { id: true } })).map((v) => v.id)];
   const inFamily = { productId: { in: family } };
+  const bundled = await prisma.bundleItem.findFirst({ where: inFamily, include: { bundle: { select: { name: true, deletedAt: true } } } });
+  if (bundled && !bundled.bundle.deletedAt) throw new HttpError(422, `This is part of the bundle ${bundled.bundle.name}`);
   const used = (await prisma.saleItem.count({ where: inFamily })) + (await prisma.purchaseItem.count({ where: inFamily })) + (await prisma.stockMovement.count({ where: inFamily }));
   if (used) {
     await prisma.product.updateMany({ where: { id: { in: family } }, data: { deletedAt: new Date(), active: false, nameKey: null, barcode: null } });

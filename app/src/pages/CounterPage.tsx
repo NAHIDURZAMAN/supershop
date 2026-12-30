@@ -204,7 +204,7 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
     const stock = p.trackStock && !kinds.length && <Badge tone={p.stock <= 0 ? "red" : low ? "amber" : "gray"}>{number(p.stock)} {p.unit && t(p.unit)}</Badge>;
     const price = kinds.length ? `${t("variants")}: ${number(kinds.length)}` : money(p.unitPrice);
     const inCart = lines.filter((l) => l.id === p.id || kinds.some((v) => v.id === l.id)).reduce((s, l) => s + l.quantity, 0);
-    const badge = inCart > 0 && <span className="absolute right-1.5 top-1.5 min-w-[1.5rem] rounded-full bg-brand-600 px-1.5 text-center text-xs font-bold leading-6 text-[#fff]">{number(inCart)}</span>;
+    const badge = inCart > 0 && <span className="btn-brand absolute right-1.5 top-1.5 min-w-[1.5rem] rounded-full px-1.5 text-center text-xs font-bold leading-6">{number(inCart)}</span>;
     return view === "list" ? (
       <button key={p.id} type="button" onClick={() => pick(p)} className="card relative flex items-center gap-3 p-2 pr-10 text-left hover:border-brand-500">
         <ProductIcon item={p} className="h-10 w-10 shrink-0" />
@@ -214,10 +214,12 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
         {badge}
       </button>
     ) : (
-      <button key={p.id} type="button" onClick={() => pick(p)} className={`card relative flex flex-col items-center gap-1.5 p-3 text-center transition hover:border-brand-500 hover:shadow-md active:scale-[.98] ${inCart ? "border-brand-500 ring-1 ring-brand-500" : ""}`}>
-        <ProductIcon item={p} className="h-16 w-16" />
+      <button key={p.id} type="button" onClick={() => pick(p)} className={`card group relative flex flex-col items-center gap-1.5 p-2.5 pb-3 text-center transition hover:-translate-y-0.5 hover:border-brand-300 hover:shadow-lift active:scale-[.98] ${inCart ? "!border-brand-500 ring-2 ring-brand-500/20" : ""}`}>
+        <span className={`flex h-24 w-full items-center justify-center rounded-xl ${inCart ? "bg-brand-100" : "bg-brand-50/70 group-hover:bg-brand-50"}`}>
+          <ProductIcon item={p} className="h-20 w-20 drop-shadow-sm" />
+        </span>
         <span className="line-clamp-2 min-h-[2.5rem] text-sm font-medium leading-tight text-gray-900">{p.name}</span>
-        <span className="text-sm font-semibold tabular-nums text-brand-700">{price}</span>
+        <span className="rounded-full bg-brand-50 px-2.5 py-0.5 text-sm font-bold tabular-nums text-brand-700">{price}</span>
         {stock}
         {badge}
       </button>
@@ -310,7 +312,7 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
         )}
         <div className="flex items-baseline justify-between border-t border-gray-200 pt-2">
           <span className="text-sm font-semibold text-gray-900">{t("Total")}</span>
-          <span className="text-3xl font-bold tabular-nums text-gray-900">{money(bill.total)}</span>
+          <span className="text-3xl font-extrabold tabular-nums text-brand-700">{money(bill.total)}</span>
         </div>
         <Alert message={lines.length ? problem : null} />
         {has("quotes") && (
@@ -330,7 +332,7 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
     <div className="flex h-full min-h-0">
       {toasts}
       <div className="flex min-w-0 flex-1 flex-col">
-        <div className="space-y-2.5 border-b border-gray-200 bg-surface p-3">
+        <div className="space-y-2.5 border-b border-gray-200/80 bg-surface/70 p-3 backdrop-blur">
           <form onSubmit={scan} className="flex gap-2">
             <div className="relative flex-1">
               <ScanBarcode className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-gray-400" />
@@ -343,7 +345,7 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
           {business.categories.length > 0 && (
             <div className="thin-scroll flex gap-1.5 overflow-x-auto pb-0.5">
               {[{ id: "", name: t("All") }, ...business.categories].map((c) => (
-                <button key={c.id} type="button" aria-pressed={category === c.id} onClick={() => { setCategory(c.id); setQuery(""); }} className={`whitespace-nowrap rounded-full border px-3.5 py-1.5 text-sm font-medium ${category === c.id && !query ? "border-brand-600 bg-brand-600 text-[#fff]" : "border-gray-300 text-gray-600 hover:border-brand-300"}`}>
+                <button key={c.id} type="button" aria-pressed={category === c.id} onClick={() => { setCategory(c.id); setQuery(""); }} className={`whitespace-nowrap rounded-full border px-3.5 py-1.5 text-sm font-medium ${category === c.id && !query ? "btn-brand border-transparent" : "border-gray-200 bg-surface text-gray-600 hover:border-brand-300 hover:text-brand-700"}`}>
                   {c.name}
                 </button>
               ))}
@@ -360,7 +362,7 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
         </div>
       </div>
 
-      <aside className={`${cartOpen ? "fixed inset-x-0 bottom-0 top-14 z-30 flex" : "hidden"} flex-col border-l border-gray-200 bg-surface lg:static lg:flex lg:w-[23rem] lg:shrink-0 xl:w-[26rem]`}>{cart}</aside>
+      <aside className={`${cartOpen ? "fixed inset-x-0 bottom-0 top-14 z-30 flex" : "hidden"} flex-col border-l border-gray-200/80 bg-surface lg:static lg:flex lg:w-[23rem] lg:shadow-card lg:shrink-0 xl:w-[26rem]`}>{cart}</aside>
       {!cartOpen && (
         <Button className="fixed bottom-3 left-3 right-3 z-20 !py-3.5 text-base shadow-lg lg:hidden" onClick={() => setCartOpen(true)}>
           <ShoppingCart className="h-5 w-5" /> {t("Current memo")} · {number(count)} · {money(bill.total)}

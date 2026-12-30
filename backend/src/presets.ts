@@ -1,7 +1,10 @@
 /** Starting points offered by the setup wizard. Everything they fill in can be changed afterwards. */
 
 /** Only modules that work today belong here. */
-export const MODULES = ["discounts", "tax", "customers", "inventory", "purchases", "expenses", "quotes", "shifts"] as const;
+export const MODULES = [
+  "discounts", "tax", "customers", "inventory", "purchases", "expenses", "quotes", "shifts",
+  "loyalty", "batches", "serials", "prescriptions", "restaurant", "branches",
+] as const;
 
 export const PERMISSIONS = [
   "sales.create", "sales.discount", "sales.price", "sales.view_all", "sales.void", "sales.refund",

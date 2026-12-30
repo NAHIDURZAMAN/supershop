@@ -50,6 +50,9 @@ export const profileFields = {
   receiptShowCashier: z.boolean(),
   brandColor: z.string().regex(/^#[0-9a-fA-F]{6}$/, "Pick a colour"),
   allowNegativeStock: z.boolean(),
+  loyaltyEarn: z.number().min(0).max(1000),
+  loyaltyValue: z.number().min(0).max(1000),
+  tables: z.array(text(20).min(1)).max(200).transform((list) => [...new Set(list)]),
 };
 
 const attribute = z
@@ -63,14 +66,17 @@ const attribute = z
 export async function presentBusiness(business: Business) {
   const where = { businessId: business.id };
   const orderBy = { position: "asc" } as const;
-  const [categories, attributes, paymentMethods, sales] = await Promise.all([
+  const [categories, attributes, paymentMethods, sales, branches] = await Promise.all([
+
     prisma.category.findMany({ where, orderBy, select: { id: true, name: true } }),
     prisma.attribute.findMany({ where, orderBy, select: { id: true, label: true, type: true, options: true } }),
-    prisma.paymentMethod.findMany({ where, orderBy, select: { id: true, name: true, isCash: true, active: true } }),
+    prisma.paymentMethod.findMany({ where, orderBy, select: { id: true, name: true, isCash: true, active: true, accountNo: true, accountName: true, instructions: true, qrUrl: true, showOnReceipt: true } }),
     prisma.sale.count({ where }),
+    prisma.branch.findMany({ where, orderBy: { createdAt: "asc" }, select: { id: true, name: true, address: true, phone: true, active: true } }),
   ]);
   const { nextMemoNo: _n, nextPurchaseNo: _p, createdAt: _c, taxRate, ...rest } = business;
-  return { ...rest, taxRate: taxRate.toNumber(), categories, attributes, paymentMethods, hasSales: sales > 0 };
+  const { loyaltyEarn, loyaltyValue, ...plain } = rest;
+  return { ...plain, taxRate: taxRate.toNumber(), loyaltyEarn: loyaltyEarn.toNumber(), loyaltyValue: loyaltyValue.toNumber(), categories, attributes, paymentMethods, branches, hasSales: sales > 0 };
 }
 
 const nextPosition = async (find: Promise<{ _max: { position: number | null } }>) => ((await find)._max.position ?? 0) + 1;
@@ -87,7 +93,9 @@ businessRoutes.patch("/", need("settings.manage"), async (req, res) => {
   if (money && (await prisma.sale.count({ where: { businessId: business.id } }))) {
     throw new HttpError(422, "The currency and its decimals can't change once sales exist.");
   }
-  ok(res, await presentBusiness(await prisma.business.update({ where: { id: business.id }, data: input })));
+  const updated = await prisma.business.update({ where: { id: business.id }, data: input });
+  if (updated.modules.includes("branches") && !business.modules.includes("branches")) await openBranches(business.id);
+  ok(res, await presentBusiness(updated));
 });
 
 businessRoutes.post("/logo", need("settings.manage"), uploadImage, async (req, res) => {
@@ -141,10 +149,18 @@ businessRoutes.delete("/attributes/:id", need("settings.manage"), async (req, re
   ok(res, null);
 });
 
-const methodFields = { name: text(30).min(1, "Enter the method name"), isCash: z.boolean(), active: z.boolean() };
+const methodFields = {
+  name: text(30).min(1, "Enter the method name"),
+  isCash: z.boolean(),
+  active: z.boolean(),
+  accountNo: text(60),
+  accountName: text(80),
+  instructions: text(200),
+  showOnReceipt: z.boolean(),
+};
 
 businessRoutes.post("/payment-methods", need("settings.manage"), async (req, res) => {
-  const input = parse(z.object({ name: methodFields.name, isCash: methodFields.isCash.default(false) }), req.body);
+  const input = parse(z.object(methodFields).partial().required({ name: true }).strict(), req.body);
   const businessId = sessionOf(req).business.id;
   const position = await nextPosition(prisma.paymentMethod.aggregate({ where: { businessId }, _max: { position: true } }));
   ok(res, await unique("That method exists already.", () => prisma.paymentMethod.create({ data: { ...input, businessId, position } })), 201);
@@ -168,7 +184,58 @@ businessRoutes.delete("/payment-methods/:id", need("settings.manage"), async (re
   const id = idOf(req.params.id);
   const businessId = sessionOf(req).business.id;
   await keepOneActive(businessId, id);
-  const { count } = await prisma.paymentMethod.deleteMany({ where: { id, businessId } });
+  const method = await prisma.paymentMethod.findFirst({ where: { id, businessId } });
+  if (!method) throw missing();
+  await prisma.paymentMethod.delete({ where: { id } });
+  await removeUpload(method.qrUrl);
+  ok(res, null);
+});
+
+/** The shop's own QR code picture for a payment method. */
+async function setQr(businessId: string, id: string, qrUrl: string | null) {
+  const method = await prisma.paymentMethod.findFirst({ where: { id, businessId } });
+  if (!method) {
+    await removeUpload(qrUrl);
+    throw missing();
+  }
+  await prisma.paymentMethod.update({ where: { id }, data: { qrUrl } });
+  await removeUpload(method.qrUrl);
+}
+businessRoutes.post("/payment-methods/:id/qr", need("settings.manage"), uploadImage, async (req, res) => {
+  await setQr(sessionOf(req).business.id, idOf(req.params.id), await acceptImage(req.file));
+  ok(res, null);
+});
+businessRoutes.delete("/payment-methods/:id/qr", need("settings.manage"), async (req, res) => {
+  await setQr(sessionOf(req).business.id, idOf(req.params.id), null);
+  ok(res, null);
+});
+
+// ── Branches ────────────────────────────────────────────────────────
+/** Makes sure there is a first branch, holding whatever stock no other branch holds. */
+async function openBranches(businessId: string) {
+  await prisma.$transaction(async (tx) => {
+    const main = (await tx.branch.findFirst({ where: { businessId }, orderBy: { createdAt: "asc" } })) ?? (await tx.branch.create({ data: { businessId, name: "Main branch" } }));
+    await tx.$executeRaw`
+      INSERT INTO "BranchStock" ("branchId", "productId", "quantity")
+      SELECT ${main.id}, p."id", p."stock" - COALESCE((SELECT SUM(b."quantity") FROM "BranchStock" b WHERE b."productId" = p."id" AND b."branchId" <> ${main.id}), 0)
+      FROM "Product" p WHERE p."businessId" = ${businessId}
+      ON CONFLICT ("branchId", "productId") DO UPDATE SET "quantity" = EXCLUDED."quantity"`;
+    await tx.batch.updateMany({ where: { businessId, branchId: null }, data: { branchId: main.id } });
+  });
+}
+
+const branch = z.object({ name: text(60).min(1, "Enter the branch name"), address: text(200).default(""), phone: text(40).default(""), active: z.boolean().default(true) });
+businessRoutes.post("/branches", need("settings.manage"), async (req, res) => {
+  const data = { ...parse(branch, req.body), businessId: sessionOf(req).business.id };
+  ok(res, await unique("That branch exists already.", () => prisma.branch.create({ data })), 201);
+});
+/** Branches are switched off, never deleted: their records stay. */
+businessRoutes.patch("/branches/:id", need("settings.manage"), async (req, res) => {
+  const data = parse(branch, req.body);
+  const id = idOf(req.params.id);
+  const businessId = sessionOf(req).business.id;
+  if (!data.active && !(await prisma.branch.count({ where: { businessId, active: true, id: { not: id } } }))) throw new HttpError(422, "Keep at least one branch open.");
+  const { count } = await unique("That branch exists already.", () => prisma.branch.updateMany({ where: { id, businessId }, data }));
   if (!count) throw missing();
   ok(res, null);
 });
