@@ -11,6 +11,13 @@ const PERMISSION_TEXT: Record<Permission, string> = {
   "sales.create": "Sell at the counter",
   "sales.discount": "Give discounts",
   "sales.view_all": "See everyone's sales, any date",
+  "sales.price": "Change a price while selling",
+  "sales.refund": "Take returns and give refunds",
+  "inventory.manage": "Manage stock",
+  "purchases.manage": "Manage purchases and suppliers",
+  "customers.manage": "Manage customers and collect dues",
+  "expenses.manage": "Record expenses",
+  "reports.view": "See the dashboard and reports",
   "sales.void": "Void memos",
   "products.manage": "Manage products, prices and categories",
   "settings.manage": "Change business settings",
@@ -57,10 +64,10 @@ export function UsersTab({ me, run }: { me: User; run: Run }) {
               </span>
               {manageable ? (
                 <>
-                  <select aria-label={`${t("Role")} ${u.username}`} value={u.roleId} onChange={(e) => void change(() => api.updateUser(u.id, { roleId: e.target.value }))} className="rounded-md border border-gray-300 bg-white px-2 py-1 text-sm">
+                  <select aria-label={`${t("Role")} ${u.username}`} value={u.roleId} onChange={(e) => void change(() => api.updateUser(u.id, { roleId: e.target.value }))} className="rounded-md border border-gray-300 bg-surface px-2 py-1 text-sm">
                     {open.map((r) => <option key={r.id} value={r.id}>{t(r.name)}</option>)}
                   </select>
-                  <input type="password" autoComplete="new-password" aria-label={`${t("New password")} ${u.username}`} placeholder={t("New password")} value={passwords[u.id] ?? ""} onChange={(e) => setPasswords({ ...passwords, [u.id]: e.target.value })} className="w-36 rounded-md border border-gray-300 bg-white px-2 py-1 text-sm" />
+                  <input type="password" autoComplete="new-password" aria-label={`${t("New password")} ${u.username}`} placeholder={t("New password")} value={passwords[u.id] ?? ""} onChange={(e) => setPasswords({ ...passwords, [u.id]: e.target.value })} className="w-36 rounded-md border border-gray-300 bg-surface px-2 py-1 text-sm" />
                   <Button variant="secondary" className="py-1" disabled={!passwords[u.id]} onClick={async () => { if (await change(() => api.updateUser(u.id, { password: passwords[u.id] }))) setPasswords({ ...passwords, [u.id]: "" }); }}>
                     {t("Set")}
                   </Button>
@@ -108,7 +115,7 @@ function RoleForm({ role, me, onSave, onDelete }: { role: Role | null; me: User;
       <div className="grid gap-2 sm:grid-cols-2">
         {PERMISSIONS.map((p) => (
           <label key={p} className="flex items-center gap-2 text-sm text-gray-700">
-            <input type="checkbox" className="h-4 w-4 accent-violet-600" disabled={locked || !me.permissions.includes(p)} checked={permissions.includes(p)} onChange={(e) => setPermissions(e.target.checked ? [...permissions, p] : permissions.filter((x) => x !== p))} />
+            <input type="checkbox" className="h-4 w-4 accent-brand-600" disabled={locked || !me.permissions.includes(p)} checked={permissions.includes(p)} onChange={(e) => setPermissions(e.target.checked ? [...permissions, p] : permissions.filter((x) => x !== p))} />
             {t(PERMISSION_TEXT[p])}
           </label>
         ))}

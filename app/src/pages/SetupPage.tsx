@@ -11,8 +11,8 @@ import { ModuleChoices, ProfileFields, RegionalFields, ReceiptFields, TaxFields 
 export const DEFAULT_PROFILE: Profile = {
   name: "", type: "general", description: "", address: "", city: "", country: "Bangladesh", postalCode: "", phone: "", email: "", website: "",
   registrationNo: "", taxId: "", openingHours: "", currency: "BDT", currencySymbol: "৳", decimals: 2, language: "en", numberLocale: "en-IN",
-  timeZone: "Asia/Dhaka", dateFormat: "dd MMM yyyy", hour12: true, units: ["piece"], modules: ["discounts", "customers"], taxName: "VAT", taxRate: 0,
-  taxInclusive: false, receiptTitle: "CASH MEMO", receiptFooter: "Thank you. Please come again.", receiptWidth: 80, receiptShowCashier: true,
+  timeZone: "Asia/Dhaka", dateFormat: "dd MMM yyyy", hour12: true, units: ["piece"], modules: ["discounts", "customers", "inventory", "purchases", "expenses", "quotes", "shifts"], taxName: "VAT", taxRate: 0,
+  taxInclusive: false, brandColor: "#4f46e5", allowNegativeStock: true, receiptTitle: "CASH MEMO", receiptFooter: "Thank you. Please come again.", receiptWidth: 80, receiptShowCashier: true,
 };
 
 const STEPS = ["Business", "Region", "Catalogue", "Modules", "Payments & receipt", "Owner account"];
@@ -51,7 +51,7 @@ export function ChipList({ label, values, onChange, addLabel }: { label: string;
               add();
             }
           }}
-          className="w-56 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-900"
+          className="w-56 rounded-md border border-gray-300 bg-surface px-3 py-1.5 text-sm text-gray-900"
         />
         <Button type="button" variant="secondary" onClick={add} aria-label={addLabel}>
           <Plus className="h-4 w-4" />
@@ -110,18 +110,18 @@ export function SetupPage({ status, onDone }: { status: SetupStatus; onDone: (us
   return (
     <div className="mx-auto max-w-3xl p-4 sm:py-10">
       <h1 className="mb-1 flex items-center gap-2 text-2xl font-semibold text-gray-900">
-        <Store className="h-7 w-7 text-violet-600" /> {t("Set up your business")}
+        <Store className="h-7 w-7 text-brand-600" /> {t("Set up your business")}
       </h1>
       <ol className="mb-4 flex flex-wrap gap-2 text-xs">
         {STEPS.map((s, i) => (
           <li key={s}>
-            <button type="button" disabled={i > step} onClick={() => setStep(i)} aria-current={i === step ? "step" : undefined} className={`rounded-full px-3 py-1 ${i === step ? "bg-violet-600 text-white" : i < step ? "bg-violet-100 text-violet-700" : "bg-gray-100 text-gray-500"}`}>
+            <button type="button" disabled={i > step} onClick={() => setStep(i)} aria-current={i === step ? "step" : undefined} className={`rounded-full px-3 py-1 ${i === step ? "bg-brand-600 text-white" : i < step ? "bg-brand-100 text-brand-700" : "bg-gray-100 text-gray-500"}`}>
               {i + 1}. {t(s)}
             </button>
           </li>
         ))}
       </ol>
-      <form onSubmit={submit} noValidate className="space-y-4 rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+      <form onSubmit={submit} noValidate className="space-y-4 rounded-xl border border-gray-200 bg-surface p-5 shadow-sm">
         <Alert message={error} />
         {step === 0 && (
           <>

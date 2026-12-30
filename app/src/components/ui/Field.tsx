@@ -1,8 +1,5 @@
 import type { InputHTMLAttributes, TextareaHTMLAttributes, SelectHTMLAttributes, ReactNode } from "react";
 
-const CONTROL =
-  "w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-200";
-
 function Label({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <label className="block space-y-1.5">
@@ -12,27 +9,24 @@ function Label({ label, hint, children }: { label: string; hint?: string; childr
     </label>
   );
 }
-
-export function TextField({ label, hint, ...props }: InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: string }) {
+export function TextField({ label, hint, className = "", ...props }: InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: string }) {
   return (
     <Label label={label} hint={hint}>
-      <input className={CONTROL} {...props} />
+      <input className={`control ${className}`} {...props} />
     </Label>
   );
 }
-
 export function TextAreaField({ label, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement> & { label: string }) {
   return (
     <Label label={label}>
-      <textarea rows={3} className={CONTROL} {...props} />
+      <textarea rows={2} className="control" {...props} />
     </Label>
   );
 }
-
 export function SelectField({ label, children, ...props }: SelectHTMLAttributes<HTMLSelectElement> & { label: string }) {
   return (
     <Label label={label}>
-      <select className={CONTROL} {...props}>
+      <select className="control" {...props}>
         {children}
       </select>
     </Label>

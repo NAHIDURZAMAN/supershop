@@ -1,212 +1,170 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pencil, Plus, Search, Trash2, UtensilsCrossed } from "lucide-react";
+import { useRef, useState } from "react";
+import { Barcode, Download, FolderTree, Layers, Pencil, Percent, Plus, Trash2, Upload } from "lucide-react";
 import { api, type Product } from "@/api";
-import { useBusiness } from "@/lib/business";
-import { CategoriesDialog } from "@/features/CategoriesDialog";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { confirmDialog } from "@/components/ui/ConfirmDialog";
-import { EmptyState } from "@/components/ui/EmptyState";
-import { Spinner } from "@/components/ui/Spinner";
+import { Modal } from "@/components/ui/Modal";
+import { Badge, FormDialog, SearchBox, Section, Table, Toolbar } from "@/components/ui/kit";
 import { useToasts } from "@/components/ui/Toast";
-import { ProductIcon } from "@/features/ProductIcon";
+import { fullName, matchesSearch } from "@/features/calc";
+import { CategoriesDialog } from "@/features/CategoriesDialog";
+import { LabelsDialog } from "@/features/Labels";
 import { ProductDialog } from "@/features/ProductDialog";
-import { matchesSearch } from "@/features/calc";
+import { ProductIcon } from "@/features/ProductIcon";
+import { Page } from "@/features/shared";
+import { useBusiness } from "@/lib/business";
+import { downloadCsv, parseCsv } from "@/lib/csv";
 import { errorMessage } from "@/lib/errors";
+import { useLoad } from "@/lib/hooks";
 
-/** Settings → Food Menu Management (admins): the foods and prices of the calculator. */
+const HEAD = ["name", "price", "cost", "category", "sku", "barcode", "unit", "stock", "minStock"];
+
 export function ProductsPage() {
-  const { business, reload, t, money } = useBusiness();
-  const [categories, setCategories] = useState(false);
-  const categoryName = (id: string | null) => business.categories.find((c) => c.id === id)?.name ?? "—";
+  const { business, reload, t, has, money, number } = useBusiness();
   const { toasts, push } = useToasts();
-  const [items, setItems] = useState<Product[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { data, error, reload: load } = useLoad(() => api.products(true), []);
   const [query, setQuery] = useState("");
-  const [dialog, setDialog] = useState<{ item: Product | null } | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [category, setCategory] = useState("");
+  const [dialog, setDialog] = useState<{ item: Product | null; parent?: Product } | null>(null);
+  const [tool, setTool] = useState<"categories" | "labels" | "prices" | null>(null);
+  const [importErrors, setImportErrors] = useState<string[] | null>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const all = data ?? [];
+  const nameOf = (p: Product) => fullName(p, all);
+  const categoryName = (id: string | null) => business.categories.find((c) => c.id === id)?.name ?? "—";
+  // Each variant right after its product.
+  const ordered = all.filter((p) => !p.parentId).flatMap((p) => [p, ...all.filter((v) => v.parentId === p.id)]);
+  const rows = ordered.filter((p) => (!category || p.categoryId === category) && matchesSearch({ ...p, name: nameOf(p) }, query, business.attributes));
 
-  const load = useCallback(async () => {
-    try {
-      setItems(await api.products(true));
-      setError(null);
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }, []);
-  useEffect(() => {
-    setItems(null);
-    void load();
-  }, [load]);
-
-  // The serial number is the food's place on the menu, so it stays the same while searching.
-  const rows = useMemo(() => (items ?? []).map((item, i) => ({ item, sl: i + 1 })).filter(({ item }) => matchesSearch(item, query, business.attributes)), [items, query, business.attributes]);
-
-  const run = async (item: Product, action: () => Promise<string>) => {
-    setBusyId(item.id);
+  const run = async (action: () => Promise<string>) => {
     try {
       push(await action(), "success");
       await load();
     } catch (err) {
       push(errorMessage(err));
-    } finally {
-      setBusyId(null);
     }
   };
-
-  const toggle = (item: Product) =>
-    run(item, async () => {
-      await api.updateProduct(item.id, { active: !item.active });
-      return t("Saved");
-    });
-
   const remove = async (item: Product) => {
-    const ok = await confirmDialog({
-      title: t("Delete product"),
-      confirmLabel: t("Delete"),
-      cancelLabel: t("Cancel"),
-      message: `${item.name}: ${t("Delete it? Memos already made keep its name and price.")}`,
-    });
-    if (!ok) return;
-    await run(item, async () => {
+    if (!(await confirmDialog({ title: t("Delete product"), confirmLabel: t("Delete"), cancelLabel: t("Cancel"), message: `${nameOf(item)}: ${t("Delete it? Memos already made keep its name and price.")}` }))) return;
+    await run(async () => {
       await api.removeProduct(item.id);
       return t("Deleted");
     });
   };
-
-  const addButton = (
-    <Button className="w-full sm:w-auto" onClick={() => setDialog({ item: null })}>
-      <Plus className="h-4 w-4" /> {t("Add product")}
-    </Button>
-  );
+  const exportCsv = () =>
+    downloadCsv("products.csv", [HEAD, ...all.filter((p) => !p.parentId).map((p) => [p.name, p.unitPrice, p.costPrice, p.categoryId ? categoryName(p.categoryId) : "", p.sku, p.barcode, p.unit, p.stock, p.minStock])]);
+  const importCsv = async (f: File) => {
+    try {
+      const result = await api.importProducts(parseCsv(await f.text()));
+      if (result.errors.length) return setImportErrors(result.errors);
+      await Promise.all([load(), reload()]);
+      push(`${t("Imported")}: ${result.created} ${t("new")}, ${result.updated} ${t("changed")}`, "success");
+    } catch (err) {
+      setImportErrors([errorMessage(err)]);
+    }
+  };
 
   return (
-    <div className="space-y-4">
+    <Page error={error} loading={!data}>
       {toasts}
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="mr-auto min-w-0">
-          <h2 className="text-base font-semibold text-gray-900">{t("Products")}</h2>
-          <p className="text-sm text-gray-500">{t("Changes appear at the cashier counter.")}</p>
-        </div>
-        <div className="relative w-full sm:w-60">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t("Search products…")}
-            aria-label={t("Search products…")}
-            className="w-full rounded-md border border-gray-300 bg-white py-2 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-200"
-          />
-        </div>
-        <Button variant="secondary" onClick={() => setCategories(true)}>
-          {t("Categories")}
-        </Button>
-        {addButton}
-      </div>
-      <Alert message={error} />
-      {!items && !error && (
-        <div className="flex justify-center py-10">
-          <Spinner />
-        </div>
-      )}
-      {items?.length === 0 && <EmptyState icon={<UtensilsCrossed className="h-8 w-8" />} title={t("No products yet.")} />}
-      {items && items.length > 0 && (
-        <section className="overflow-hidden rounded-lg border border-gray-200 bg-white">
-          <h3 className="border-b border-gray-200 px-4 py-3 text-sm font-semibold text-gray-900 sm:px-5">
-            {t("Products")} ({items.length}) <span className="font-normal text-gray-500">· {items.filter((i) => i.active).length} {t("Active")}</span>
-          </h3>
-          {rows.length === 0 ? (
-            <p className="px-5 py-8 text-center text-sm text-gray-500">{t("No products match.")}</p>
-          ) : (
-            <table className="block w-full text-left text-sm md:table">
-              <thead className="hidden bg-gray-50 text-xs uppercase tracking-wide text-gray-500 md:table-header-group">
-                <tr>
-                  <th className="px-5 py-2 font-medium">SL</th>
-                  <th className="px-3 py-2 font-medium">{t("Product name")}</th>
-                  <th className="px-3 py-2 text-right font-medium">{t("Price")}</th>
-                  <th className="px-3 py-2 font-medium">{t("Status")}</th>
-                  <th className="px-5 py-2 text-right font-medium">{t("Actions")}</th>
-                </tr>
-              </thead>
-              <tbody className="block divide-y divide-gray-100 md:table-row-group">
-                {rows.map(({ item, sl }) => (
-                  <tr key={item.id} className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-3 md:table-row md:p-0">
-                    <td className="hidden px-5 py-2.5 tabular-nums text-gray-500 md:table-cell">{sl}</td>
-                    <td className="block w-full md:table-cell md:w-auto md:px-3 md:py-2.5">
-                      <div className={`flex items-center gap-3 ${item.active ? "" : "opacity-50"}`}>
-                        <ProductIcon item={item} className="h-9 w-9 shrink-0" />
-                        <span className="min-w-0 break-words font-medium text-gray-900">
-                          <span className="font-normal text-gray-500 md:hidden">{sl}. </span>
-                          {item.name}
-                          <span className="block text-xs font-normal text-gray-500">
-                            {[categoryName(item.categoryId), ...business.attributes.map((f) => item.attributes[f.id]).filter(Boolean)].join(" · ")}
-                          </span>
-                        </span>
-                      </div>
-                    </td>
-                    <td className="block pl-12 font-medium tabular-nums text-gray-900 md:table-cell md:px-3 md:py-2.5 md:text-right">{money(item.unitPrice)}</td>
-                    <td className="block w-full pl-12 md:table-cell md:w-auto md:px-3 md:py-2.5">
-                      <div className="flex items-center">
-                        <button
-                          role="switch"
-                          aria-checked={item.active}
-                          aria-label={`${item.name}: ${t("Active")}`}
-                          title={item.active ? t("Deactivate") : t("Activate")}
-                          disabled={busyId === item.id}
-                          onClick={() => void toggle(item)}
-                          className="flex items-center gap-2 disabled:opacity-60"
-                        >
-                          <span className={`flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors ${item.active ? "bg-green-600" : "bg-gray-300"}`}>
-                            <span className={`h-4 w-4 rounded-full bg-[#fff] shadow transition-transform ${item.active ? "translate-x-4" : ""}`} />
-                          </span>
-                          <span className={`text-xs font-medium ${item.active ? "text-green-600" : "text-gray-500"}`}>{item.active ? t("Active") : t("Inactive")}</span>
-                        </button>
-                        <span className="ml-auto md:hidden">
-                          <RowActions item={item} busy={busyId === item.id} onEdit={() => setDialog({ item })} onDelete={() => void remove(item)} />
-                        </span>
-                      </div>
-                    </td>
-                    <td className="hidden px-5 py-2.5 text-right md:table-cell">
-                      <RowActions item={item} busy={busyId === item.id} onEdit={() => setDialog({ item })} onDelete={() => void remove(item)} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </section>
-      )}
+      <Toolbar>
+        <SearchBox value={query} onChange={setQuery} placeholder={t("Name, SKU or barcode")} />
+        <select className="control !w-auto" aria-label={t("Category")} value={category} onChange={(e) => setCategory(e.target.value)}>
+          <option value="">{t("All categories")}</option>
+          {business.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+        <Button onClick={() => setDialog({ item: null })}><Plus className="h-4 w-4" /> {t("Add product")}</Button>
+      </Toolbar>
+      <Toolbar>
+        <Button variant="secondary" onClick={() => setTool("categories")}><FolderTree className="h-4 w-4" /> {t("Categories")}</Button>
+        <Button variant="secondary" onClick={() => setTool("prices")}><Percent className="h-4 w-4" /> {t("Change prices")}</Button>
+        <Button variant="secondary" onClick={() => setTool("labels")}><Barcode className="h-4 w-4" /> {t("Labels")}</Button>
+        <Button variant="secondary" onClick={() => file.current?.click()}><Upload className="h-4 w-4" /> {t("Import")}</Button>
+        <Button variant="secondary" onClick={exportCsv}><Download className="h-4 w-4" /> {t("Export")}</Button>
+        <input ref={file} type="file" accept=".csv,text/csv" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void importCsv(f); e.target.value = ""; }} />
+      </Toolbar>
+      <Section title={`${t("Products")} (${all.length})`}>
+        <Table
+          rows={rows}
+          empty={t("No products match.")}
+          columns={[
+            {
+              head: t("Product name"),
+              cell: (p) => (
+                <div className={`flex min-w-[14rem] items-center gap-3 ${p.parentId ? "pl-8" : ""} ${p.active ? "" : "opacity-50"}`}>
+                  <ProductIcon item={p} className="h-9 w-9 shrink-0" />
+                  <span>
+                    <span className="block font-medium text-gray-900">{p.parentId ? p.variant : p.name}</span>
+                    <span className="block text-xs text-gray-500">{[categoryName(p.categoryId), ...business.attributes.map((f) => p.attributes[f.id]).filter(Boolean)].join(" · ")}</span>
+                  </span>
+                </div>
+              ),
+            },
+            { head: t("SKU / barcode"), cell: (p) => <span className="text-xs text-gray-500">{[p.sku, p.barcode].filter(Boolean).join(" · ") || "—"}</span> },
+            { head: t("Cost"), num: true, cell: (p) => (p.costPrice ? money(p.costPrice) : "—") },
+            { head: t("Price"), num: true, cell: (p) => <b className="text-gray-900">{money(p.unitPrice)}</b> },
+            ...(has("inventory") ? [{ head: t("Stock"), num: true, cell: (p: Product) => (p.trackStock ? <Badge tone={p.stock <= 0 ? "red" : p.stock <= p.minStock ? "amber" : "gray"}>{number(p.stock)}</Badge> : "—") }] : []),
+            {
+              head: t("Status"),
+              cell: (p) => (
+                <button role="switch" aria-checked={p.active} aria-label={`${nameOf(p)}: ${t("Active")}`} onClick={() => void run(async () => { await api.updateProduct(p.id, { active: !p.active }); return t("Saved"); })}>
+                  <Badge tone={p.active ? "green" : "gray"}>{p.active ? t("Active") : t("Inactive")}</Badge>
+                </button>
+              ),
+            },
+            {
+              head: "",
+              num: true,
+              cell: (p) => (
+                <span className="inline-flex gap-0.5">
+                  {!p.parentId && <Button variant="ghost" className="!px-2 !py-1.5" aria-label={`${t("Add variant")} ${p.name}`} title={t("Add variant")} onClick={() => setDialog({ item: null, parent: p })}><Layers className="h-4 w-4" /></Button>}
+                  <Button variant="ghost" className="!px-2 !py-1.5" aria-label={`${t("Edit")} ${nameOf(p)}`} title={t("Edit")} onClick={() => setDialog({ item: p })}><Pencil className="h-4 w-4" /></Button>
+                  <Button variant="ghost" className="!px-2 !py-1.5 hover:!text-[#dc2626]" aria-label={`${t("Delete")} ${nameOf(p)}`} title={t("Delete")} onClick={() => void remove(p)}><Trash2 className="h-4 w-4" /></Button>
+                </span>
+              ),
+            },
+          ]}
+        />
+      </Section>
 
-      {categories && <CategoriesDialog onClose={() => { setCategories(false); void reload(); }} />}
-      {dialog && (
-        <ProductDialog
-          item={dialog.item}
-          onClose={() => {
-            setDialog(null);
-            void load(); // a food added before its picture failed to upload
-          }}
-          onSaved={(message) => {
-            setDialog(null);
-            push(message, "success");
-            void load();
+      {tool === "categories" && <CategoriesDialog onClose={() => { setTool(null); void reload(); void load(); }} />}
+      {tool === "labels" && <LabelsDialog products={rows} nameOf={nameOf} onClose={() => setTool(null)} />}
+      {tool === "prices" && (
+        <FormDialog
+          title={t("Change prices")}
+          submit={t("Change prices")}
+          fields={[
+            { name: "categoryId", label: t("Category"), type: "select", options: [{ value: "", label: t("All categories") }, ...business.categories.map((c) => ({ value: c.id, label: c.name }))] },
+            { name: "percent", label: t("Percent (-10 lowers by 10%)"), required: true },
+          ]}
+          onClose={() => setTool(null)}
+          onSubmit={async (v) => {
+            const percent = Number(v.percent);
+            if (!Number.isFinite(percent)) throw new Error(t("Enter amounts as numbers."));
+            const { updated } = await api.changePrices(v.categoryId || null, percent);
+            push(`${updated} ${t("Products")} — ${t("Saved")}`, "success");
+            await load();
           }}
         />
       )}
-    </div>
-  );
-}
-
-function RowActions({ item, busy, onEdit, onDelete }: { item: Product; busy: boolean; onEdit: () => void; onDelete: () => void }) {
-  const { t } = useBusiness();
-  return (
-    <span className="inline-flex gap-1">
-      <Button variant="ghost" className="px-2 py-1.5 hover:text-violet-700" disabled={busy} onClick={onEdit} aria-label={`${t("Edit")} ${item.name}`} title={t("Edit")}>
-        <Pencil className="h-4 w-4" />
-      </Button>
-      <Button variant="ghost" className="px-2 py-1.5 hover:text-red-600" disabled={busy} onClick={onDelete} aria-label={`${t("Delete")} ${item.name}`} title={t("Delete")}>
-        <Trash2 className="h-4 w-4" />
-      </Button>
-    </span>
+      {importErrors && (
+        <Modal open title={t("Nothing was imported")} onClose={() => setImportErrors(null)}>
+          <div className="space-y-3">
+            <Alert message={t("Fix these rows and import the file again.")} />
+            <ul className="space-y-1 text-sm text-gray-700">{importErrors.map((e) => <li key={e}>{e}</li>)}</ul>
+            <p className="text-xs text-gray-500">{t("Columns")}: {HEAD.join(", ")}</p>
+          </div>
+        </Modal>
+      )}
+      {dialog && (
+        <ProductDialog
+          item={dialog.item}
+          parent={dialog.parent}
+          onClose={() => { setDialog(null); void load(); }}
+          onSaved={(message) => { setDialog(null); push(message, "success"); void load(); }}
+        />
+      )}
+    </Page>
   );
 }

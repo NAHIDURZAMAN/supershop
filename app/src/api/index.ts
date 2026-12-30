@@ -22,9 +22,13 @@ const form = (file: File): RequestInit => {
   return { method: "POST", body: data };
 };
 
-export const PERMISSIONS = ["sales.create", "sales.discount", "sales.view_all", "sales.void", "products.manage", "settings.manage", "users.manage"] as const;
+export const PERMISSIONS = [
+  "sales.create", "sales.discount", "sales.price", "sales.view_all", "sales.void", "sales.refund",
+  "products.manage", "inventory.manage", "purchases.manage", "customers.manage", "expenses.manage",
+  "reports.view", "settings.manage", "users.manage",
+] as const;
 export type Permission = (typeof PERMISSIONS)[number];
-export type Module = "discounts" | "tax" | "customers";
+export type Module = "discounts" | "tax" | "customers" | "inventory" | "purchases" | "expenses" | "quotes" | "shifts";
 
 export interface User {
   id: string;
@@ -75,6 +79,8 @@ export interface Profile {
   receiptFooter: string;
   receiptWidth: number;
   receiptShowCashier: boolean;
+  brandColor: string;
+  allowNegativeStock: boolean;
 }
 export interface Category {
   id: string;
@@ -113,7 +119,7 @@ export interface Template {
 export interface SetupStatus {
   needed: boolean;
   templates: Template[];
-  brand: { name: string; language: "en" | "bn"; logoUrl: string | null } | null;
+  brand: { name: string; language: "en" | "bn"; logoUrl: string | null; brandColor: string } | null;
 }
 export interface SetupInput {
   business: Partial<Profile>;
@@ -134,24 +140,35 @@ export interface Product {
   icon: string;
   imageUrl: string | null;
   active: boolean;
+  sku: string;
+  barcode: string | null;
+  costPrice: number;
+  weighed: boolean;
+  trackStock: boolean;
+  stock: number;
+  minStock: number;
+  parentId: string | null;
+  variant: string;
 }
-export type ProductInput = Omit<Product, "id" | "imageUrl">;
+export type ProductInput = Omit<Product, "id" | "imageUrl" | "stock"> & { openingStock?: number };
 
 export interface NewSale {
   clientKey: string;
-  items: { id: string; quantity: number }[];
+  items: { id: string; quantity: number; price?: number; discount: number }[];
   total: number;
   discount: number;
-  methodId: string;
-  received: number;
+  payments: { methodId: string; amount: number; reference?: string }[];
+  customerId: string | null;
   customerName: string;
   customerPhone: string;
+  heldId: string | null;
 }
 export interface Sale {
   id: string;
   memoNo: number;
   date: string;
   createdAt: string;
+  customerId: string | null;
   customerName: string;
   customerPhone: string;
   subtotal: number;
@@ -162,13 +179,120 @@ export interface Sale {
   tax: number;
   total: number;
   method: string;
-  isCash: boolean;
   received: number;
   change: number;
+  paid: number;
+  due: number;
   cashier: string;
   voidedAt: string | null;
   voidReason: string | null;
-  items: { name: string; unitPrice: number; quantity: number; subtotal: number }[];
+  items: { id: string; name: string; unitPrice: number; quantity: number; discount: number; subtotal: number; returned: number }[];
+  payments: { kind: string; method: string; amount: number; reference: string; createdAt: string }[];
+  returns: { amount: number; refunded: number; reason: string; userName: string; createdAt: string }[];
+}
+export interface Held {
+  id: string;
+  kind: "hold" | "quote";
+  label: string;
+  customerId: string | null;
+  customerName: string;
+  cart: { items: { id: string; name: string; unitPrice: number; quantity: number; discount: number }[]; discount: number };
+  total: number;
+  userName: string;
+  createdAt: string;
+}
+export interface Contact {
+  name: string;
+  phone: string;
+  email: string;
+  address: string;
+  notes: string;
+}
+export interface Customer extends Contact {
+  id: string;
+  purchases: number;
+  due: number;
+  memos: number;
+}
+export interface Supplier extends Contact {
+  id: string;
+  purchases: number;
+  due: number;
+}
+export interface Purchase {
+  id: string;
+  number: number;
+  supplierId: string;
+  supplier: string;
+  status: "ordered" | "received";
+  date: string;
+  reference: string;
+  note: string;
+  total: number;
+  paid: number;
+  items: { id: string; productId: string; name: string; quantity: number; unitCost: number; returned: number }[];
+}
+export interface Movement {
+  id: string;
+  product: string;
+  quantity: number;
+  type: string;
+  note: string;
+  userName: string;
+  createdAt: string;
+}
+export interface Expense {
+  id: string;
+  category: string;
+  amount: number;
+  method: string;
+  note: string;
+  date: string;
+  userName: string;
+  voided: boolean;
+}
+export interface Shift {
+  id: string;
+  userName: string;
+  openedAt: string;
+  openingCash: number;
+  closedAt: string | null;
+  expectedCash: number;
+  countedCash: number | null;
+  note: string;
+}
+export interface Report {
+  from: string;
+  to: string;
+  summary: { sales: number; memos: number; discount: number; tax: number; returns: number; newDue: number; cost: number; expenses: number; grossProfit: number; netProfit: number; linesWithoutCost: number };
+  byDay: { name: string; sales: number; memos: number }[];
+  byMethod: { name: string; amount: number }[];
+  byCashier: { name: string; sales: number; memos: number }[];
+  byCategory: { name: string; quantity: number; sales: number }[];
+  products: { name: string; quantity: number; sales: number; cost: number }[];
+  expenses: { name: string; amount: number }[];
+}
+export interface Dashboard {
+  today: { sales: number; memos: number };
+  week: number;
+  month: Report["summary"];
+  trend: { date: string; sales: number }[];
+  top: { name: string; quantity: number; sales: number }[];
+  methods: { name: string; amount: number }[];
+  lowStock: { name: string; stock: number }[];
+  slow: string[];
+  products: number;
+  customers: number;
+  stockValue: number;
+  due: number;
+  activity: { userName: string; action: string; detail: string; createdAt: string }[];
+}
+export interface AuditEntry {
+  id: string;
+  userName: string;
+  action: string;
+  detail: string;
+  createdAt: string;
 }
 
 export const api = {
@@ -201,7 +325,46 @@ export const api = {
 
   sell: (sale: NewSale) => request<Sale>("/sales", send("POST", sale)),
   sales: (from: string, to: string) => request<{ today: string; sales: Sale[] }>(`/sales?${new URLSearchParams({ ...(from && { from }), ...(to && { to }) })}`),
+  searchSales: (q: string, due: boolean) => request<{ sales: Sale[] }>(`/sales?${new URLSearchParams({ ...(q && { q }), ...(due && { due: "true" }) })}`),
   voidSale: (id: string, reason: string) => request<Sale>(`/sales/${id}/void`, send("POST", { reason })),
+  payDue: (id: string, body: { methodId: string; amount: number }) => request<Sale>(`/sales/${id}/pay`, send("POST", body)),
+  returnSale: (id: string, body: { items: { itemId: string; quantity: number }[]; methodId: string; reason: string; restock: boolean }) => request<Sale>(`/sales/${id}/return`, send("POST", body)),
+
+  held: () => request<Held[]>("/held"),
+  hold: (body: Pick<Held, "kind" | "label" | "customerId" | "total" | "cart">) => request<Held>("/held", send("POST", body)),
+  removeHeld: (id: string) => request(`/held/${id}`, send("DELETE")),
+
+  customers: () => request<Customer[]>("/customers"),
+  saveCustomer: (id: string | null, c: Partial<Contact>) => request<Customer>(`/customers${id ? `/${id}` : ""}`, send(id ? "PATCH" : "POST", c)),
+  customer: (id: string) => request<{ sales: { id: string; memoNo: number; date: string; total: number; due: number; voided: boolean }[]; payments: { date: string; kind: string; method: string; amount: number }[] }>(`/customers/${id}`),
+  payCustomer: (id: string, body: { methodId: string; amount: number }) => request(`/customers/${id}/pay`, send("POST", body)),
+
+  suppliers: () => request<Supplier[]>("/suppliers"),
+  saveSupplier: (id: string | null, c: Partial<Contact>) => request(`/suppliers${id ? `/${id}` : ""}`, send(id ? "PATCH" : "POST", c)),
+  purchases: () => request<Purchase[]>("/purchases"),
+  createPurchase: (body: { supplierId: string; date: string; reference: string; status: string; items: { productId: string; quantity: number; unitCost: number }[]; paid: number; methodId?: string }) => request<Purchase>("/purchases", send("POST", body)),
+  receivePurchase: (id: string) => request<Purchase>(`/purchases/${id}/receive`, send("POST")),
+  payPurchase: (id: string, body: { amount: number; methodId: string }) => request<Purchase>(`/purchases/${id}/pay`, send("POST", body)),
+  returnPurchase: (id: string, items: { itemId: string; quantity: number }[]) => request<Purchase>(`/purchases/${id}/return`, send("POST", { items })),
+  cancelPurchase: (id: string) => request(`/purchases/${id}`, send("DELETE")),
+
+  movements: () => request<Movement[]>("/inventory/movements"),
+  adjustStock: (body: { productId: string; action: string; quantity: number; note: string }) => request("/inventory/adjust", send("POST", body)),
+
+  expenses: (from: string, to: string) => request<{ expenses: Expense[]; categories: string[] }>(`/expenses?${new URLSearchParams({ ...(from && { from }), ...(to && { to }) })}`),
+  addExpense: (body: { category: string; amount: number; methodId: string; note: string; date?: string }) => request("/expenses", send("POST", body)),
+  voidExpense: (id: string) => request(`/expenses/${id}/void`, send("POST")),
+  shifts: () => request<{ current: Shift | null; past: Shift[] }>("/shifts"),
+  openShift: (openingCash: number) => request("/shifts/open", send("POST", { openingCash })),
+  closeShift: (countedCash: number, note: string) => request("/shifts/close", send("POST", { countedCash, note })),
+
+  report: (from: string, to: string) => request<Report>(`/reports?${new URLSearchParams({ ...(from && { from }), ...(to && { to }) })}`),
+  dashboard: () => request<Dashboard>("/reports/dashboard"),
+  audit: () => request<AuditEntry[]>("/data/audit"),
+  exportData: () => request<unknown>("/data/export"),
+
+  importProducts: (rows: Record<string, string>[]) => request<{ created: number; updated: number; errors: string[] }>("/products/import", send("POST", { rows })),
+  changePrices: (categoryId: string | null, percent: number) => request<{ updated: number }>("/products/prices", send("POST", { categoryId, percent })),
 
   users: () => request<User[]>("/users"),
   createUser: (input: { username: string; name: string; password: string; roleId: string }) => request<User>("/users", send("POST", input)),

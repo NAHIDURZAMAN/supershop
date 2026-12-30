@@ -4,19 +4,26 @@ Point of sale for a shop of any kind. A setup wizard shapes it to the business; 
 
 ## What works today
 
-| Area | |
+| Menu | |
 | --- | --- |
-| Setup wizard | business profile, 15 business types (all editable), currency and formats, categories, units, product fields, modules, payment methods, tax, receipt, owner account |
-| Cashier | search, categories, quantities, discount, tax (added or included), any payment method, change, customer name and phone |
-| Memo | 58 mm, 80 mm or A4 through the browser's print dialog, logo and business details |
-| Sales | totals by payment method, discounts, tax, products sold, reprint, void with a reason |
-| Products | price, category, unit, the business's own fields, picture, activate, delete |
-| Users | Owner, Administrator, Manager, Cashier and your own roles, with permission per action |
-| Language | English and Bangla screens (server error messages are English) |
+| Dashboard | today, 7 and 30 days, net profit, 14-day chart, best and slow sellers, low stock |
+| Counter | barcode scanning (F2 search, F9 charge), categories, grid or list, variants, weighed goods, line and memo discounts, price change by permission, split payment, due, change, customer |
+| Sales | search, date ranges, dues, collect a due, return goods, void, reprint, CSV export |
+| Held & quotations | hold a memo, save and print a quotation, turn either into a sale |
+| Customers | records, purchase and payment history, dues and collection |
+| Products | SKU, barcode, cost and selling price, variants, pictures, your own fields, CSV import and export, price change by percent, barcode labels |
+| Inventory | stock in, out, count, damaged, expired, low stock, full movement history, value at cost |
+| Purchases | suppliers, orders, goods received, payments, returns to supplier |
+| Expenses | by date and category, export |
+| Cash drawer | open and close a shift, expected against counted cash |
+| Reports | by day, product, category, method, cashier; profit; Excel (CSV) and print |
+| Settings | business, logo, brand colour, region and tax, modules, product fields, payment methods, receipt (58/80 mm, A4), users, roles, data download, activity log |
 
-**Not built yet:** stock, purchases, suppliers, customer records, expenses, returns and refunds, due or split
-payment, hold and quotations, barcode, variants, weighed quantities, reports and export, automatic backup,
-branches, offline use without the server, payment gateways. Payment methods are only recorded.
+Screens are in English or Bangla (server error messages are English), light or dark, and work on phones.
+
+**Not built:** payment gateways (methods are only recorded), offline use without the server, more than one
+branch, installers, batch and expiry tracking, unit conversion, serial numbers, bundles, wholesale price
+lists, loyalty points, restaurant tables and kitchen orders, pharmacy controls, automatic scheduled backup.
 
 ## Run
 
@@ -36,15 +43,22 @@ unencrypted; behind HTTPS set `COOKIE_SECURE=true`.
 Development: `npm run dev --prefix backend` and `npm run dev --prefix app` (http://localhost:5190).
 Tests: `npm test` (they use a temporary database and drop it afterwards).
 
-## Update
+## Backup and update
 
-    docker compose exec -T db pg_dump -U supershop supershop > backups/$(date +%F).sql
-    npm run setup && npm run build    # then restart npm start
+    npm run backup                    # database and pictures into backups/
+
+To restore (this replaces what is there now): stop the app, then
+
+    docker compose exec -T db psql -U supershop -v ON_ERROR_STOP=1 --single-transaction supershop < backups/<file>.sql
+    tar -xzf backups/<file>-uploads.tar.gz -C backend
+
+To update: `npm run backup && npm run setup && npm run build`, then restart `npm start`.
 
 ## Rules
 
 - Every record belongs to one business, and every request is limited to the signed-in user's business.
 - Prices and tax come from the server. A sale is refused if they changed while it was being made.
 - Every memo keeps its own names, prices and tax. Memos are never deleted; a void one stays listed.
+- Stock changes only through a recorded movement. Money paid back is recorded, not erased.
 - The day is the date in the business's time zone.
 - Data is in the `dbdata` Docker volume and `backend/uploads/`. Back up both.

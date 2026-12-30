@@ -100,7 +100,7 @@ export function PaymentsTab({ run }: { run: Run }) {
       <form onSubmit={add} className="flex flex-wrap items-end gap-3">
         <TextField label={t("Add payment method")} required maxLength={30} value={name} onChange={(e) => setName(e.target.value)} />
         <label className="flex items-center gap-2 py-2 text-sm text-gray-700">
-          <input type="checkbox" className="h-4 w-4 accent-violet-600" checked={isCash} onChange={(e) => setCash(e.target.checked)} />
+          <input type="checkbox" className="h-4 w-4 accent-brand-600" checked={isCash} onChange={(e) => setCash(e.target.checked)} />
           {t("Cash (gives change)")}
         </label>
         <Button type="submit">{t("Add")}</Button>

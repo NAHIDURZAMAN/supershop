@@ -253,7 +253,7 @@ export function ProductIcon({ item, className = "" }: { item: { name: string; ic
     );
   }
   return (
-    <span aria-hidden className={`flex items-center justify-center rounded-md bg-violet-100 text-xl font-bold text-violet-700 ${className}`}>
+    <span aria-hidden className={`flex items-center justify-center rounded-md bg-brand-100 text-xl font-bold text-brand-700 ${className}`}>
       {[...item.name.trim()][0]?.toUpperCase()}
     </span>
   );

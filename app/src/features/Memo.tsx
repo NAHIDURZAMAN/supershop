@@ -6,19 +6,30 @@ import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { useBusiness } from "@/lib/business";
 
-/** The memo as printed, always black on white: a 58 or 80 mm roll, or A4. */
-function Paper({ sale }: { sale: Sale }) {
-  const { business: b, t, money, date } = useBusiness();
+const paperWidth = (mm: number) => (mm === 210 ? "180mm" : mm === 58 ? "48mm" : "72mm");
+
+export interface Doc {
+  title: string;
+  number: string;
+  when: string;
+  meta: [string, string][];
+  items: { name: string; quantity: number; unitPrice: number; discount: number; subtotal: number }[];
+  /** Label, value, and whether it stands out. */
+  totals: [string, string, boolean?][];
+}
+
+/** A memo or quotation as printed, always black on white: a 58 or 80 mm roll, or A4. */
+export function Paper({ doc }: { doc: Doc }) {
+  const { business: b, t, money, number } = useBusiness();
   const a4 = b.receiptWidth === 210;
-  const width = a4 ? "180mm" : b.receiptWidth === 58 ? "48mm" : "72mm";
   const row = (label: string, value: string, strong = false) => (
-    <div className={`flex justify-between gap-3 ${strong ? "text-[1.25em] font-bold" : ""}`}>
+    <div key={label} className={`flex justify-between gap-3 ${strong ? "text-[1.25em] font-bold" : ""}`}>
       <span>{label}</span>
       <span className="text-right tabular-nums">{value}</span>
     </div>
   );
   return (
-    <div style={{ width, maxWidth: "100%" }} className={`mx-auto bg-[#fff] leading-snug text-[#000] ${a4 ? "p-6 text-[13px]" : b.receiptWidth === 58 ? "py-2 text-[10px]" : "py-2 text-[12px]"}`}>
+    <div style={{ width: paperWidth(b.receiptWidth), maxWidth: "100%" }} className={`mx-auto bg-[#fff] leading-snug text-[#000] ${a4 ? "p-6 text-[13px]" : b.receiptWidth === 58 ? "py-2 text-[10px]" : "py-2 text-[12px]"}`}>
       <div className="text-center">
         {b.logoUrl && <img src={b.logoUrl} alt="" className="mx-auto mb-1 max-h-16 max-w-[60%] object-contain" />}
         <p className="text-[1.4em] font-bold">{b.name}</p>
@@ -26,15 +37,11 @@ function Paper({ sale }: { sale: Sale }) {
         {b.phone && <p>{t("Phone")}: {b.phone}</p>}
         {b.email && <p>{b.email}</p>}
         {b.taxId && <p>{t("Tax ID")}: {b.taxId}</p>}
-        <p className="mt-1 font-semibold">
-          {b.receiptTitle}
-          {sale.voidedAt ? ` — ${t("VOID")}` : ""}
-        </p>
+        <p className="mt-1 font-semibold">{doc.title}</p>
       </div>
       <div className="mt-1 border-t border-dashed border-[#000] pt-1">
-        {row(`${t("Memo")} #${sale.memoNo}`, date(sale.createdAt, true))}
-        {b.receiptShowCashier && row(t("Cashier"), sale.cashier)}
-        {(sale.customerName || sale.customerPhone) && row(t("Customer"), [sale.customerName, sale.customerPhone].filter(Boolean).join(", "))}
+        {row(doc.number, doc.when)}
+        {doc.meta.map(([label, value]) => row(label, value))}
       </div>
       <table className="mt-1 w-full border-y border-dashed border-[#000]">
         <thead>
@@ -45,64 +52,86 @@ function Paper({ sale }: { sale: Sale }) {
           </tr>
         </thead>
         <tbody>
-          {sale.items.map((item, i) => (
+          {doc.items.map((item, i) => (
             <tr key={i} className="align-top">
               <td className="break-words py-0.5 pr-1">
                 {item.name}
-                <span className="block text-[0.9em]">@ {money(item.unitPrice)}</span>
+                <span className="block text-[0.9em]">
+                  @ {money(item.unitPrice)}
+                  {item.discount > 0 && ` · ${t("Discount")} ${money(item.discount)}`}
+                </span>
               </td>
-              <td className="py-0.5 text-right tabular-nums">{item.quantity}</td>
+              <td className="py-0.5 text-right tabular-nums">{number(item.quantity)}</td>
               <td className="py-0.5 pl-2 text-right tabular-nums">{money(item.subtotal)}</td>
             </tr>
           ))}
         </tbody>
       </table>
-      <div className="mt-1 space-y-0.5">
-        {(sale.discount > 0 || sale.tax > 0) && row(t("Subtotal"), money(sale.subtotal))}
-        {sale.discount > 0 && row(t("Discount"), money(-sale.discount))}
-        {sale.tax > 0 && !sale.taxInclusive && row(`${sale.taxName} ${sale.taxRate}%`, money(sale.tax))}
-        {row(t("TOTAL"), money(sale.total), true)}
-        {sale.tax > 0 && sale.taxInclusive && row(`${t("Includes")} ${sale.taxName} ${sale.taxRate}%`, money(sale.tax))}
-        {row(`${t("Paid")} (${sale.method})`, money(sale.received))}
-        {sale.change > 0 && row(t("Change"), money(sale.change))}
-      </div>
+      <div className="mt-1 space-y-0.5">{doc.totals.map(([label, value, strong]) => row(label, value, strong))}</div>
       {b.receiptFooter && <p className="mt-2 border-t border-dashed border-[#000] pt-1 text-center">{b.receiptFooter}</p>}
     </div>
   );
 }
 
-/** A memo on screen with its Print button. The copy outside the app is the one that is printed. */
-export function MemoDialog({ sale, title, onClose, children }: { sale: Sale; title?: string; onClose: () => void; children?: ReactNode }) {
+export function useSaleDoc(sale: Sale): Doc {
+  const { business: b, t, money, date } = useBusiness();
+  const meta: [string, string][] = [];
+  if (b.receiptShowCashier) meta.push([t("Cashier"), sale.cashier]);
+  if (sale.customerName || sale.customerPhone) meta.push([t("Customer"), [sale.customerName, sale.customerPhone].filter(Boolean).join(", ")]);
+  const totals: Doc["totals"] = [];
+  if (sale.discount > 0 || sale.tax > 0) totals.push([t("Subtotal"), money(sale.subtotal)]);
+  if (sale.discount > 0) totals.push([t("Discount"), money(-sale.discount)]);
+  if (sale.tax > 0 && !sale.taxInclusive) totals.push([`${sale.taxName} ${sale.taxRate}%`, money(sale.tax)]);
+  totals.push([t("TOTAL"), money(sale.total), true]);
+  if (sale.tax > 0 && sale.taxInclusive) totals.push([`${t("Includes")} ${sale.taxName} ${sale.taxRate}%`, money(sale.tax)]);
+  if (sale.received > 0) totals.push([`${t("Paid")} (${sale.method.split(" + ").map(t).join(" + ")})`, money(sale.received)]);
+  if (sale.change > 0) totals.push([t("Change"), money(sale.change)]);
+  if (sale.due > 0) totals.push([t("Due"), money(sale.due), true]);
+  const returned = sale.returns.reduce((s, r) => s + r.amount, 0);
+  if (returned > 0) totals.push([t("Returned"), money(-returned)]);
+  return { title: `${b.receiptTitle}${sale.voidedAt ? ` — ${t("VOID")}` : ""}`, number: `${t("Memo")} #${sale.memoNo}`, when: date(sale.createdAt, true), meta, items: sale.items, totals };
+}
+
+/** A paper on screen with its Print button. The copy outside the app is the one that is printed. */
+export function DocDialog({ doc, title, onClose, children }: { doc: Doc; title: string; onClose: () => void; children?: ReactNode }) {
   const { t, business } = useBusiness();
   return (
     <>
       <Modal
         open
         size={business.receiptWidth === 210 ? "xl" : "md"}
-        title={title ?? `${t("Memo")} #${sale.memoNo}`}
+        title={title}
         onClose={onClose}
         footer={
           <div className="flex flex-wrap justify-end gap-2">
             {children}
-            <Button variant="secondary" onClick={onClose}>
-              {t("Close")}
-            </Button>
+            <Button variant="secondary" onClick={onClose}>{t("Close")}</Button>
             <Button autoFocus onClick={() => window.print()}>
-              <Printer className="h-4 w-4" /> {t("Print memo")}
+              <Printer className="h-4 w-4" /> {t("Print / PDF")}
             </Button>
           </div>
         }
       >
-        <div className="overflow-x-auto rounded-md border border-gray-200 bg-[#fff]">
-          <Paper sale={sale} />
+        <div className="overflow-x-auto rounded-lg border border-gray-200 bg-[#fff] px-2">
+          <Paper doc={doc} />
         </div>
       </Modal>
       {createPortal(
         <div className="print-only">
-          <Paper sale={sale} />
+          <Paper doc={doc} />
         </div>,
         document.body,
       )}
     </>
+  );
+}
+
+export function MemoDialog({ sale, title, onClose, children }: { sale: Sale; title?: string; onClose: () => void; children?: ReactNode }) {
+  const { t } = useBusiness();
+  const doc = useSaleDoc(sale);
+  return (
+    <DocDialog doc={doc} title={title ?? `${t("Memo")} #${sale.memoNo}`} onClose={onClose}>
+      {children}
+    </DocDialog>
   );
 }

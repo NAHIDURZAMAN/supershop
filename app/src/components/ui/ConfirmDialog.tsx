@@ -104,7 +104,7 @@ function Dialog({ req, onDone }: { req: Request; onDone: (ok: boolean) => void }
         aria-modal="true"
         aria-labelledby="confirm-title"
         aria-describedby="confirm-message"
-        className="w-full max-w-sm animate-[dialog-in_140ms_cubic-bezier(0.2,0,0,1)] rounded-xl border border-gray-200 bg-white p-5 shadow-2xl"
+        className="w-full max-w-sm animate-[dialog-in_140ms_cubic-bezier(0.2,0,0,1)] rounded-xl border border-gray-200 bg-surface p-5 shadow-2xl"
       >
         <div className="flex gap-3.5">
           {danger && (
@@ -126,7 +126,7 @@ function Dialog({ req, onDone }: { req: Request; onDone: (ok: boolean) => void }
             ref={cancelRef}
             type="button"
             onClick={() => onDone(false)}
-            className="rounded-md border border-gray-200 bg-white px-3.5 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+            className="rounded-md border border-gray-200 bg-surface px-3.5 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-400"
           >
             {cancelLabel}
           </button>
@@ -135,7 +135,7 @@ function Dialog({ req, onDone }: { req: Request; onDone: (ok: boolean) => void }
             type="button"
             onClick={() => onDone(true)}
             className={`rounded-md px-3.5 py-1.5 text-sm font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
-              danger ? "bg-red-600 hover:bg-red-700 focus-visible:ring-red-400" : "bg-violet-600 hover:bg-violet-700 focus-visible:ring-violet-400"
+              danger ? "bg-red-600 hover:bg-red-700 focus-visible:ring-red-400" : "bg-brand-600 hover:bg-brand-700 focus-visible:ring-brand-400"
             }`}
           >
             {confirmLabel}

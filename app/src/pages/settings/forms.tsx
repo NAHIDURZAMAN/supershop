@@ -105,7 +105,12 @@ export function RegionalFields(p: Props & { lockMoney?: boolean }) {
 const MODULE_TEXT: Record<Module, [string, string]> = {
   discounts: ["Discounts", "Give a discount on a memo"],
   tax: ["Tax / VAT", "Add tax to sales, or show the tax inside prices"],
-  customers: ["Customer details", "Write the customer's name and phone on a memo"],
+  customers: ["Customers", "Customer records, history, dues and collections"],
+  inventory: ["Inventory", "Count stock, adjust it and see low stock"],
+  purchases: ["Purchases", "Suppliers, purchase orders and goods received"],
+  expenses: ["Expenses", "Record what the business spends"],
+  quotes: ["Hold and quotations", "Put a memo aside, or give a price offer"],
+  shifts: ["Cash drawer", "Open and close cashier shifts and check the cash"],
 };
 
 export function ModuleChoices({ value, onChange, t }: { value: Module[]; onChange: (modules: Module[]) => void; t: Translate }) {
@@ -114,7 +119,7 @@ export function ModuleChoices({ value, onChange, t }: { value: Module[]; onChang
       <legend className="mb-2 text-sm text-gray-600">{t("Sales, products and users are always on. Switch on what else you need.")}</legend>
       {(Object.keys(MODULE_TEXT) as Module[]).map((m) => (
         <label key={m} className="flex gap-3 rounded-lg border border-gray-200 p-3 text-sm">
-          <input type="checkbox" className="mt-0.5 h-4 w-4 accent-violet-600" checked={value.includes(m)} onChange={(e) => onChange(e.target.checked ? [...value, m] : value.filter((x) => x !== m))} />
+          <input type="checkbox" className="mt-0.5 h-4 w-4 accent-brand-600" checked={value.includes(m)} onChange={(e) => onChange(e.target.checked ? [...value, m] : value.filter((x) => x !== m))} />
           <span>
             <span className="block font-medium text-gray-900">{t(MODULE_TEXT[m][0])}</span>
             <span className="text-gray-500">{t(MODULE_TEXT[m][1])}</span>
@@ -150,7 +155,7 @@ export function ReceiptFields(p: Props) {
       <TextField label={t("Memo title")} maxLength={40} {...input(p, "receiptTitle")} />
       <TextField label={t("Line at the bottom")} maxLength={200} {...input(p, "receiptFooter")} />
       <label className="flex items-center gap-2 self-end py-2 text-sm text-gray-700">
-        <input type="checkbox" className="h-4 w-4 accent-violet-600" checked={value.receiptShowCashier} onChange={(e) => onChange({ receiptShowCashier: e.target.checked })} />
+        <input type="checkbox" className="h-4 w-4 accent-brand-600" checked={value.receiptShowCashier} onChange={(e) => onChange({ receiptShowCashier: e.target.checked })} />
         {t("Print the cashier's name")}
       </label>
     </div>

@@ -2,46 +2,34 @@
 @tailwind components;
 @tailwind utilities;
 
-/* ── Theme tokens (RGB triplets) ─────────────────────────────────── */
 :root {
   color-scheme: light;
   --surface: 255 255 255;
-  --gray-50: 249 250 251; --gray-100: 243 244 246; --gray-200: 229 231 235; --gray-300: 209 213 219; --gray-400: 156 163 175;
-  --gray-500: 107 114 128; --gray-600: 75 85 99; --gray-700: 55 65 81; --gray-800: 31 41 55; --gray-900: 17 24 39;
-  --violet-50: 245 243 255; --violet-100: 237 233 254; --violet-200: 221 214 254; --violet-300: 196 181 253; --violet-600: 124 58 237; --violet-700: 109 40 217;
-  --red-50: 254 242 242; --red-100: 254 226 226; --red-200: 254 202 202; --red-300: 252 165 165; --red-600: 220 38 38; --red-700: 185 28 28;
-  --amber-50: 255 251 235; --amber-100: 254 243 199; --amber-300: 252 211 77;
+  --side: 17 24 39;
+  --gray-50: 246 247 249; --gray-100: 240 242 245; --gray-200: 228 231 236; --gray-300: 208 213 221; --gray-400: 152 162 179;
+  --gray-500: 102 112 133; --gray-600: 71 84 103; --gray-700: 52 64 84; --gray-800: 29 41 57; --gray-900: 16 24 40;
+  --brand-50: 238 242 255; --brand-100: 224 231 255; --brand-200: 199 210 254; --brand-300: 165 180 252; --brand-500: 99 102 241; --brand-600: 79 70 229; --brand-700: 67 56 202;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --surface: 24 27 33;
-  --gray-50: 15 17 21; --gray-100: 33 37 44; --gray-200: 48 53 62; --gray-300: 68 75 86; --gray-400: 124 132 146;
-  --gray-500: 150 158 172; --gray-600: 178 185 197; --gray-700: 203 208 217; --gray-800: 226 229 235; --gray-900: 244 245 248;
-  --violet-50: 38 32 68; --violet-100: 48 40 88; --violet-200: 70 58 124; --violet-300: 98 82 168; --violet-600: 124 58 237; --violet-700: 167 139 250;
-  --red-50: 62 28 32; --red-100: 82 34 40; --red-200: 120 48 54; --red-300: 160 64 70; --red-600: 248 113 113; --red-700: 252 165 165;
-  --amber-50: 58 46 20; --amber-100: 72 56 22; --amber-300: 160 120 30;
+  --surface: 23 27 35;
+  --side: 11 13 18;
+  --gray-50: 14 17 22; --gray-100: 32 37 47; --gray-200: 43 49 61; --gray-300: 62 70 85; --gray-400: 118 128 145;
+  --gray-500: 148 158 174; --gray-600: 176 185 199; --gray-700: 204 210 220; --gray-800: 228 231 237; --gray-900: 245 246 249;
 }
-/* White surfaces (cards, panels, inputs) follow the theme; text-white / colored buttons do not. */
-:root[data-theme="dark"] .hover\:bg-violet-700:hover { background-color: rgb(109 40 217); }
-:root[data-theme="dark"] .bg-red-600, :root[data-theme="dark"] .hover\:bg-red-600:hover { background-color: rgb(220 38 38); }
-:root[data-theme="dark"] .hover\:bg-red-700:hover { background-color: rgb(185 28 28); }
-:root[data-theme="dark"] .bg-white { background-color: rgb(var(--surface)); }
-:root[data-theme="dark"] .bg-white\/90 { background-color: rgb(var(--surface) / 0.9); }
-:root[data-theme="dark"] .hover\:bg-white\/80:hover { background-color: rgb(var(--surface) / 0.8); }
-:root[data-theme="dark"] .hover\:bg-white\/70:hover { background-color: rgb(var(--surface) / 0.7); }
-:root[data-theme="dark"] .focus\:bg-white:focus { background-color: rgb(var(--surface)); }
-:root[data-theme="dark"] .ring-white { --tw-ring-color: rgb(var(--surface)); }
-:root[data-theme="dark"] .from-white { --tw-gradient-from: rgb(var(--surface)) var(--tw-gradient-from-position); --tw-gradient-to: rgb(var(--surface) / 0) var(--tw-gradient-to-position); --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to); }
-:root[data-theme="dark"] .via-white { --tw-gradient-stops: var(--tw-gradient-from), rgb(var(--surface)) var(--tw-gradient-via-position), var(--tw-gradient-to); }
 
-body {
-  @apply bg-gray-50;
+body { @apply bg-gray-50 text-gray-700 antialiased; }
+
+@layer components {
+  .card { @apply rounded-xl border border-gray-200 bg-surface shadow-card; }
+  .control { @apply w-full rounded-lg border border-gray-300 bg-surface px-3 py-2 text-sm text-gray-900 placeholder:text-gray-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/25 disabled:bg-gray-100 disabled:text-gray-500; }
 }
+.thin-scroll { scrollbar-width: thin; scrollbar-color: rgb(var(--gray-300)) transparent; }
 
 @keyframes fade-in { from { opacity: 0 } }
-@keyframes dialog-in { from { opacity: 0; transform: scale(.96) } }
+@keyframes dialog-in { from { opacity: 0; transform: scale(.97) } }
 
-/* Printing: only the memo, on an 80 mm roll. */
+/* Printing: only what is marked for it. */
 .print-only { display: none; }
 @media print {
   @page { margin: 0; }

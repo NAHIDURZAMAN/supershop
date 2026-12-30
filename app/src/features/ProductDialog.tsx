@@ -14,16 +14,27 @@ const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 const IMAGE_MAX_MB = 5;
 const DRAWING_TYPES = ["bakery", "restaurant"];
 
-/** Adds a product (no `item`) or edits one, with the fields this business chose. */
-export function ProductDialog({ item, onSaved, onClose }: { item: Product | null; onSaved: (message: string) => void; onClose: () => void }) {
-  const { business, t } = useBusiness();
-  const [name, setName] = useState(item?.name ?? "");
-  const [price, setPrice] = useState(item ? String(item.unitPrice).replace(".", business.numberLocale === "de-DE" || business.numberLocale === "fr-FR" ? "," : ".") : "");
+/** Adds a product (no `item`), a variant of `parent`, or edits one. */
+export function ProductDialog({ item, parent, onSaved, onClose }: { item: Product | null; parent?: Product | null; onSaved: (message: string) => void; onClose: () => void }) {
+  const { business, t, has } = useBusiness();
+  const comma = business.numberLocale === "de-DE" || business.numberLocale === "fr-FR";
+  const shown = (n: number | undefined) => (n ? String(n).replace(".", comma ? "," : ".") : "");
+  const base = item ?? parent ?? null;
+  const [name, setName] = useState(base?.name ?? "");
+  const [variant, setVariant] = useState(item?.variant ?? "");
+  const [price, setPrice] = useState(shown(base?.unitPrice));
+  const [cost, setCost] = useState(shown(base?.costPrice));
+  const [sku, setSku] = useState(item?.sku ?? "");
+  const [barcode, setBarcode] = useState(item?.barcode ?? "");
+  const [weighed, setWeighed] = useState(item?.weighed ?? false);
+  const [trackStock, setTrackStock] = useState(item?.trackStock ?? (has("inventory") && business.type !== "restaurant"));
+  const [opening, setOpening] = useState("");
+  const [minStock, setMinStock] = useState(shown(base?.minStock));
   const [searchText, setSearchText] = useState(item?.searchText ?? "");
-  const [categoryId, setCategoryId] = useState(item?.categoryId ?? business.categories[0]?.id ?? "");
-  const [unit, setUnit] = useState(item?.unit ?? "");
-  const [attributes, setAttributes] = useState<Record<string, string>>(Object.fromEntries(Object.entries(item?.attributes ?? {}).map(([k, v]) => [k, String(v)])));
-  const [icon, setIcon] = useState(item?.icon ?? "");
+  const [categoryId, setCategoryId] = useState(base?.categoryId ?? business.categories[0]?.id ?? "");
+  const [unit, setUnit] = useState(base?.unit ?? "");
+  const [attributes, setAttributes] = useState<Record<string, string>>(Object.fromEntries(Object.entries(base?.attributes ?? {}).map(([k, v]) => [k, String(v)])));
+  const [icon, setIcon] = useState(base?.icon ?? "");
   const [active, setActive] = useState(item?.active ?? true);
   // The picture is the stored image, a new file, or (when both are null) the drawing or letter.
   const [imageUrl, setImageUrl] = useState(item?.imageUrl ?? null);
@@ -33,6 +44,7 @@ export function ProductDialog({ item, onSaved, onClose }: { item: Product | null
   const fileInput = useRef<HTMLInputElement>(null);
   // Set once the product exists, so trying again after a failed upload doesn't add it twice.
   const stored = useRef(item);
+  const isVariant = !!(parent ?? item?.parentId);
 
   const preview = useMemo(() => (file ? URL.createObjectURL(file) : null), [file]);
   useEffect(() => () => void (preview && URL.revokeObjectURL(preview)), [preview]);
@@ -47,14 +59,20 @@ export function ProductDialog({ item, onSaved, onClose }: { item: Product | null
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const unitPrice = parseAmount(price, business.numberLocale);
+    const [unitPrice, costPrice, openingStock, min] = [price, cost, opening, minStock].map((v) => parseAmount(v, business.numberLocale));
     if (!name.trim()) return setError(t("Enter the product name."));
+    if (isVariant && !variant.trim()) return setError(t("Name the variant, such as a size or colour"));
     if (!unitPrice) return setError(t("Enter a price above 0."));
+    if (costPrice === null || openingStock === null || min === null) return setError(t("Enter amounts as numbers."));
     setSaving(true);
     setError(null);
     try {
-      const input = { name: name.trim(), searchText: searchText.trim(), categoryId: categoryId || null, unit, unitPrice, attributes, icon, active };
-      const saved = stored.current ? await api.updateProduct(stored.current.id, input) : await api.createProduct(input);
+      const input = {
+        name: name.trim(), searchText: searchText.trim(), categoryId: categoryId || null, unit, unitPrice, attributes, icon, active,
+        sku: sku.trim(), barcode: barcode.trim() || null, costPrice, weighed, trackStock, minStock: min,
+        parentId: parent?.id ?? item?.parentId ?? null, variant: variant.trim(),
+      };
+      const saved = stored.current ? await api.updateProduct(stored.current.id, input) : await api.createProduct({ ...input, openingStock });
       stored.current = saved;
       if (file) await api.uploadImage(saved.id, file);
       else if (!imageUrl && saved.imageUrl) await api.removeImage(saved.id);
@@ -70,40 +88,69 @@ export function ProductDialog({ item, onSaved, onClose }: { item: Product | null
     return f.type === "choice" ? (
       <SelectField {...props} key={f.id}>
         <option value="">—</option>
-        {f.options.map((o) => (
-          <option key={o}>{o}</option>
-        ))}
+        {f.options.map((o) => <option key={o}>{o}</option>)}
       </SelectField>
     ) : (
       <TextField {...props} key={f.id} type={f.type} step="any" maxLength={200} />
     );
   };
-
+  const check = (label: string, checked: boolean, set: (v: boolean) => void) => (
+    <label className="flex items-center gap-2.5 text-sm text-gray-700">
+      <input type="checkbox" checked={checked} onChange={(e) => set(e.target.checked)} className="h-4 w-4 accent-brand-600" />
+      {label}
+    </label>
+  );
+  const amountProps = { inputMode: "decimal" as const, maxLength: 15 };
   const picture = preview ?? imageUrl;
+
   return (
-    <Modal open size="lg" title={item ? t("Edit product") : t("Add product")} onClose={onClose}>
-      <form onSubmit={submit} noValidate className="space-y-4">
+    <Modal
+      open
+      size="lg"
+      title={parent ? `${t("Add variant")} — ${parent.name}` : item ? t("Edit product") : t("Add product")}
+      onClose={onClose}
+      footer={
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>{t("Cancel")}</Button>
+          <Button type="submit" form="product-form" disabled={saving}>{saving ? t("Saving…") : t("Save")}</Button>
+        </div>
+      }
+    >
+      <form id="product-form" onSubmit={submit} noValidate className="space-y-4">
         <Alert message={error} />
-        <TextField label={t("Product name")} autoFocus maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
-        <div className="grid gap-4 sm:grid-cols-3">
-          <TextField label={`${t("Price")} (${business.currencySymbol})`} inputMode="decimal" maxLength={15} value={price} onChange={(e) => setPrice(e.target.value)} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <TextField label={t("Product name")} autoFocus={!parent} maxLength={100} value={name} disabled={!!parent} onChange={(e) => setName(e.target.value)} />
+          {isVariant && <TextField label={t("Variant (size, colour…)")} autoFocus={!!parent} maxLength={60} value={variant} onChange={(e) => setVariant(e.target.value)} />}
+        </div>
+        <div className="grid gap-4 sm:grid-cols-4">
+          <TextField label={`${t("Selling price")} (${business.currencySymbol})`} {...amountProps} value={price} onChange={(e) => setPrice(e.target.value)} />
+          <TextField label={`${t("Cost price")} (${business.currencySymbol})`} {...amountProps} value={cost} onChange={(e) => setCost(e.target.value)} />
           <SelectField label={t("Category")} value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
             <option value="">—</option>
-            {business.categories.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
+            {business.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </SelectField>
           <SelectField label={t("Unit")} value={unit} onChange={(e) => setUnit(e.target.value)}>
             <option value="">—</option>
-            {[...new Set([...business.units, ...(unit ? [unit] : [])])].map((u) => (
-              <option key={u} value={u}>
-                {t(u)}
-              </option>
-            ))}
+            {[...new Set([...business.units, ...(unit ? [unit] : [])])].map((u) => <option key={u} value={u}>{t(u)}</option>)}
           </SelectField>
         </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <TextField label={t("SKU / product code")} maxLength={40} value={sku} onChange={(e) => setSku(e.target.value)} />
+          <div className="flex items-end gap-2">
+            <div className="flex-1"><TextField label={t("Barcode")} maxLength={60} value={barcode} onChange={(e) => setBarcode(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.preventDefault()} /></div>
+            <Button variant="secondary" onClick={() => setBarcode(`2${Date.now().toString().slice(-11)}`)}>{t("Generate")}</Button>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-x-6 gap-y-2">
+          {check(t("Sold by weight or measure (allows 1.5)"), weighed, setWeighed)}
+          {has("inventory") && check(t("Count stock"), trackStock, setTrackStock)}
+        </div>
+        {has("inventory") && trackStock && (
+          <div className="grid gap-4 sm:grid-cols-2">
+            {!item && <TextField label={t("Stock on hand now")} {...amountProps} value={opening} onChange={(e) => setOpening(e.target.value)} />}
+            <TextField label={t("Warn when stock is down to")} {...amountProps} value={minStock} onChange={(e) => setMinStock(e.target.value)} />
+          </div>
+        )}
         {business.attributes.length > 0 && <div className="grid gap-4 sm:grid-cols-2">{business.attributes.map(field)}</div>}
         <TextField label={t("Extra search words (optional)")} maxLength={200} value={searchText} onChange={(e) => setSearchText(e.target.value)} />
 
@@ -112,18 +159,7 @@ export function ProductDialog({ item, onSaved, onClose }: { item: Product | null
           {DRAWING_TYPES.includes(business.type) && (
             <div className="mb-2 flex flex-wrap gap-2">
               {DRAWING_KEYS.map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  aria-label={key}
-                  aria-pressed={!picture && icon === key}
-                  onClick={() => {
-                    setIcon(icon === key ? "" : key);
-                    setFile(null);
-                    setImageUrl(null);
-                  }}
-                  className={`rounded-md border p-1 ${!picture && icon === key ? "border-violet-600 bg-violet-50" : "border-gray-200 hover:border-violet-300"}`}
-                >
+                <button key={key} type="button" aria-label={key} aria-pressed={!picture && icon === key} onClick={() => { setIcon(icon === key ? "" : key); setFile(null); setImageUrl(null); }} className={`rounded-md border p-1 ${!picture && icon === key ? "border-brand-600 bg-brand-50" : "border-gray-200 hover:border-brand-300"}`}>
                   <ProductIcon item={{ name, icon: key, imageUrl: null }} className="h-9 w-9" />
                 </button>
               ))}
@@ -131,31 +167,12 @@ export function ProductDialog({ item, onSaved, onClose }: { item: Product | null
           )}
           <div className="flex flex-wrap items-center gap-3">
             {preview ? <img src={preview} alt="" className="h-12 w-12 rounded-md object-cover" /> : <ProductIcon item={{ name, icon, imageUrl }} className="h-12 w-12" />}
-            <Button type="button" variant="secondary" className="py-1.5 text-xs" onClick={() => fileInput.current?.click()}>
-              <ImagePlus className="h-3.5 w-3.5" /> {t("Upload image")}
-            </Button>
-            {picture && (
-              <Button type="button" variant="ghost" className="py-1.5 text-xs" onClick={() => { setFile(null); setImageUrl(null); }}>
-                {t("Remove")}
-              </Button>
-            )}
+            <Button variant="secondary" className="!py-1.5 text-xs" onClick={() => fileInput.current?.click()}><ImagePlus className="h-3.5 w-3.5" /> {t("Upload image")}</Button>
+            {picture && <Button variant="ghost" className="!py-1.5 text-xs" onClick={() => { setFile(null); setImageUrl(null); }}>{t("Remove")}</Button>}
           </div>
           <input ref={fileInput} type="file" accept={IMAGE_TYPES.join(",")} aria-label={t("Upload image")} className="hidden" onChange={(e) => chooseFile(e.target.files?.[0])} />
         </fieldset>
-
-        <label className="flex items-center gap-2.5 text-sm text-gray-700">
-          <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} className="h-4 w-4 accent-violet-600" />
-          {t("Active: can be sold")}
-        </label>
-
-        <div className="flex justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={onClose}>
-            {t("Cancel")}
-          </Button>
-          <Button type="submit" disabled={saving}>
-            {saving ? t("Saving…") : t("Save")}
-          </Button>
-        </div>
+        {check(t("Active: can be sold"), active, setActive)}
       </form>
     </Modal>
   );

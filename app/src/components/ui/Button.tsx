@@ -1,22 +1,17 @@
 import type { ButtonHTMLAttributes } from "react";
 
-type Variant = "primary" | "secondary" | "danger" | "ghost";
-
-const VARIANTS: Record<Variant, string> = {
-  primary: "bg-violet-600 text-white hover:bg-violet-700 disabled:bg-violet-300",
-  secondary: "border border-gray-300 bg-white text-gray-700 hover:bg-gray-50",
-  danger: "bg-red-600 text-white hover:bg-red-700 disabled:bg-red-300",
-  ghost: "text-gray-500 hover:bg-gray-100 hover:text-gray-800",
+const VARIANTS = {
+  primary: "bg-brand-600 text-[#fff] shadow-sm hover:brightness-110 disabled:opacity-50",
+  secondary: "border border-gray-300 bg-surface text-gray-700 shadow-sm hover:bg-gray-50 disabled:opacity-50",
+  danger: "bg-[#dc2626] text-[#fff] shadow-sm hover:brightness-110 disabled:opacity-50",
+  ghost: "text-gray-600 hover:bg-gray-100 hover:text-gray-900 disabled:opacity-40",
 };
 
-interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: Variant;
-}
-
-export function Button({ variant = "primary", className = "", ...props }: ButtonProps) {
+export function Button({ variant = "primary", className = "", ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: keyof typeof VARIANTS }) {
   return (
     <button
-      className={`inline-flex items-center justify-center gap-2 rounded-md px-3.5 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed ${VARIANTS[variant]} ${className}`}
+      type="button"
+      className={`inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 disabled:cursor-not-allowed ${VARIANTS[variant]} ${className}`}
       {...props}
     />
   );

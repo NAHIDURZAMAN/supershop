@@ -8,7 +8,7 @@ import { Modal } from "@/components/ui/Modal";
 import { useBusiness } from "@/lib/business";
 import { errorMessage } from "@/lib/errors";
 
-const INPUT = "min-w-0 flex-1 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-900";
+const INPUT = "min-w-0 flex-1 rounded-md border border-gray-300 bg-surface px-3 py-1.5 text-sm text-gray-900";
 
 export function CategoriesDialog({ onClose }: { onClose: () => void }) {
   const { business, reload, t } = useBusiness();

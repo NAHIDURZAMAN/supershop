@@ -5,6 +5,8 @@ import { Button } from "@/components/ui/Button";
 import { Spinner } from "@/components/ui/Spinner";
 import { errorMessage } from "./errors";
 import { translator, type Translate } from "./i18n";
+import { applyBrand } from "./brand";
+import { useTheme } from "./theme";
 
 interface Value {
   business: Business;
@@ -55,6 +57,10 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
     reload().catch((err) => setError(errorMessage(err)));
   }, [reload]);
   useEffect(first, [first]);
+  const { resolved } = useTheme();
+  useEffect(() => {
+    if (business) applyBrand(business.brandColor, resolved === "dark");
+  }, [business, resolved]);
   useEffect(() => {
     if (!business) return;
     document.title = business.name;

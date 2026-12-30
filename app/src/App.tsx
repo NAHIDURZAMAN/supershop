@@ -1,19 +1,29 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { BrowserRouter, Navigate, NavLink, useLocation } from "react-router-dom";
-import { KeyRound, LogOut, Moon, Package, Receipt, Settings, ShoppingCart, Store, Sun } from "lucide-react";
-import { api, type SetupStatus, type User } from "@/api";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { BrowserRouter, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Store } from "lucide-react";
+import { api, type Held, type SetupStatus, type User } from "@/api";
+import { Layout, usePages } from "@/components/Layout";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { ConfirmHost } from "@/components/ui/ConfirmDialog";
 import { TextField } from "@/components/ui/Field";
 import { Modal } from "@/components/ui/Modal";
 import { Spinner } from "@/components/ui/Spinner";
+import { applyBrand } from "@/lib/brand";
 import { BusinessProvider, useBusiness } from "@/lib/business";
 import { errorMessage } from "@/lib/errors";
 import { translator } from "@/lib/i18n";
-import { ThemeProvider, useTheme } from "@/lib/theme";
-import { CashierPage } from "@/pages/CashierPage";
+import { ThemeProvider } from "@/lib/theme";
+import { CounterPage } from "@/pages/CounterPage";
+import { CustomersPage } from "@/pages/CustomersPage";
+import { DashboardPage } from "@/pages/DashboardPage";
+import { DrawerPage } from "@/pages/DrawerPage";
+import { ExpensesPage } from "@/pages/ExpensesPage";
+import { HeldPage } from "@/pages/HeldPage";
+import { InventoryPage } from "@/pages/InventoryPage";
 import { ProductsPage } from "@/pages/ProductsPage";
+import { PurchasesPage } from "@/pages/PurchasesPage";
+import { ReportsPage } from "@/pages/ReportsPage";
 import { SalesPage } from "@/pages/SalesPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { SetupPage } from "@/pages/SetupPage";
@@ -23,6 +33,9 @@ function Login({ brand, onDone }: { brand: SetupStatus["brand"]; onDone: (user: 
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const t = translator(brand?.language ?? "en");
+  useEffect(() => {
+    if (brand) applyBrand(brand.brandColor, document.documentElement.dataset.theme === "dark");
+  }, [brand]);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     try {
@@ -33,9 +46,9 @@ function Login({ brand, onDone }: { brand: SetupStatus["brand"]; onDone: (user: 
   };
   return (
     <div className="flex min-h-screen items-center justify-center p-4">
-      <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-xl border border-gray-200 bg-white p-6 shadow-lg">
+      <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-xl border border-gray-200 bg-surface p-6 shadow-lg">
         <h1 className="flex items-center gap-2 text-xl font-semibold text-gray-900">
-          {brand?.logoUrl ? <img src={brand.logoUrl} alt="" className="h-9 w-9 object-contain" /> : <Store className="h-6 w-6 text-violet-600" />}
+          {brand?.logoUrl ? <img src={brand.logoUrl} alt="" className="h-9 w-9 object-contain" /> : <Store className="h-6 w-6 text-brand-600" />}
           {brand?.name ?? "Supershop"}
         </h1>
         <Alert message={error} />
@@ -79,57 +92,38 @@ function PasswordDialog({ onClose }: { onClose: () => void }) {
 }
 
 function Shell({ user, onSignOut }: { user: User; onSignOut: () => void }) {
-  const { business, t } = useBusiness();
   const { pathname } = useLocation();
-  const { resolved, toggle } = useTheme();
+  const navigate = useNavigate();
   const [changing, setChanging] = useState(false);
-  const may = (p: User["permissions"][number]) => user.permissions.includes(p);
-  const pages = [
-    { path: "/cashier", label: "Cashier", icon: ShoppingCart, show: may("sales.create") },
-    { path: "/sales", label: "Sales", icon: Receipt, show: may("sales.create") || may("sales.view_all") },
-    { path: "/products", label: "Products", icon: Package, show: may("products.manage") },
-    { path: "/settings", label: "Settings", icon: Settings, show: may("settings.manage") || may("users.manage") },
-  ].filter((p) => p.show);
+  const [resume, setResume] = useState<Held | null>(null);
+  const resumed = useCallback(() => setResume(null), []);
+  const pages = usePages(user);
   const page = pages.find((p) => p.path === pathname)?.path;
+  const views: Record<string, () => ReactNode> = {
+    "/dashboard": () => <DashboardPage />,
+    "/sales": () => <SalesPage user={user} />,
+    "/held": () => <HeldPage user={user} onResume={(held) => { setResume(held); navigate("/counter"); }} />,
+    "/customers": () => <CustomersPage />,
+    "/products": () => <ProductsPage />,
+    "/inventory": () => <InventoryPage />,
+    "/purchases": () => <PurchasesPage />,
+    "/expenses": () => <ExpensesPage />,
+    "/drawer": () => <DrawerPage />,
+    "/reports": () => <ReportsPage />,
+    "/settings": () => <SettingsPage me={user} />,
+  };
   return (
-    <>
-      <header className="flex flex-wrap items-center gap-2 bg-violet-600 px-4 py-2.5 text-white">
-        <span className="mr-4 flex items-center gap-2 text-lg font-semibold">
-          {business.logoUrl ? <img src={business.logoUrl} alt="" className="h-7 w-7 rounded bg-[#fff] object-contain" /> : <Store className="h-5 w-5" />}
-          {business.name}
-        </span>
-        <nav className="flex flex-wrap gap-1">
-          {pages.map(({ path, label, icon: Icon }) => (
-            <NavLink key={path} to={path} className={({ isActive }) => `flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium ${isActive ? "bg-[#fff] text-[#6d28d9]" : "hover:bg-[#ffffff22]"}`}>
-              <Icon className="h-4 w-4" /> {t(label)}
-            </NavLink>
-          ))}
-        </nav>
-        <span className="ml-auto text-sm">{user.name}</span>
-        <button onClick={() => setChanging(true)} aria-label={t("Change password")} title={t("Change password")} className="rounded-md p-1.5 hover:bg-[#ffffff22]">
-          <KeyRound className="h-4 w-4" />
-        </button>
-        <button onClick={toggle} aria-label={t("Change theme")} title={t("Change theme")} className="rounded-md p-1.5 hover:bg-[#ffffff22]">
-          {resolved === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-        </button>
-        <button onClick={onSignOut} className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-sm hover:bg-[#ffffff22]">
-          <LogOut className="h-4 w-4" /> {t("Sign out")}
-        </button>
-      </header>
-      <main className="mx-auto w-full max-w-[1800px] p-4 sm:p-6">
-        {!page && pages[0] && <Navigate to={pages[0].path} replace />}
-        {/* The counter stays in the page, so a half-made memo survives a look elsewhere. */}
-        {may("sales.create") && (
-          <div hidden={page !== "/cashier"}>
-            <CashierPage active={page === "/cashier"} user={user} />
-          </div>
-        )}
-        {page === "/sales" && <SalesPage user={user} />}
-        {page === "/products" && <ProductsPage />}
-        {page === "/settings" && <SettingsPage me={user} />}
-      </main>
+    <Layout user={user} pages={pages} onSignOut={onSignOut} onPassword={() => setChanging(true)}>
+      {!page && pages[0] && <Navigate to={pages[0].path} replace />}
+      {/* The counter stays in the page, so a half-made memo survives a look elsewhere. */}
+      {pages.some((p) => p.path === "/counter") && (
+        <div className="h-full" hidden={page !== "/counter"}>
+          <CounterPage active={page === "/counter"} user={user} resume={resume} onResumed={resumed} />
+        </div>
+      )}
+      {page && views[page]?.()}
       {changing && <PasswordDialog onClose={() => setChanging(false)} />}
-    </>
+    </Layout>
   );
 }
 

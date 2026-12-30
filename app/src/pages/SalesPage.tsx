@@ -1,159 +1,166 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useMemo, useState } from "react";
+import { Ban, Download, Banknote, Undo2 } from "lucide-react";
 import { api, type Sale, type User } from "@/api";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
-import { TextField } from "@/components/ui/Field";
 import { Modal } from "@/components/ui/Modal";
+import { Badge, FormDialog, SearchBox, Section, Stat, Table } from "@/components/ui/kit";
 import { MemoDialog } from "@/features/Memo";
+import { DateRange, Page, PayDialog, useRange } from "@/features/shared";
 import { useBusiness } from "@/lib/business";
+import { downloadCsv } from "@/lib/csv";
 import { errorMessage } from "@/lib/errors";
-import { toMinor } from "@/lib/money";
+import { useLoad } from "@/lib/hooks";
+import { latinDigits, toMinor } from "@/lib/money";
 
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
-      <p className="truncate text-xs text-gray-500">{label}</p>
-      <p className="text-xl font-bold tabular-nums text-gray-900">{value}</p>
-    </div>
-  );
-}
-
-/** Memos and totals. Those who may view all choose the dates; others see their own day. */
+/** Memos and totals. Those who may view all choose the dates and search; others see their own day. */
 export function SalesPage({ user }: { user: User }) {
   const { business, t, has, money, number, date } = useBusiness();
-  const all = user.permissions.includes("sales.view_all");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [sales, setSales] = useState<Sale[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const may = (p: User["permissions"][number]) => user.permissions.includes(p);
+  const all = may("sales.view_all");
+  const range = useRange();
+  const [query, setQuery] = useState("");
+  const [dueOnly, setDueOnly] = useState(false);
+  const searching = all && (query.trim() !== "" || dueOnly);
+  const { data, error, reload } = useLoad(async () => {
+    const result = searching ? await api.searchSales(query.trim(), dueOnly) : await api.sales(all ? range.from : "", all ? range.to : "");
+    return result.sales;
+  }, [range.from, range.to, query, dueOnly]);
   const [open, setOpen] = useState<Sale | null>(null);
-  const [voiding, setVoiding] = useState<Sale | null>(null);
-  const [reason, setReason] = useState("");
-  const [voidError, setVoidError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      setSales((await api.sales(from, to)).sales);
-      setError(null);
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }, [from, to]);
-  useEffect(() => void load(), [load]);
-
-  const submitVoid = async (e: FormEvent) => {
-    e.preventDefault();
-    try {
-      await api.voidSale(voiding!.id, reason);
-      setVoiding(null);
-      setReason("");
-      await load();
-    } catch (err) {
-      setVoidError(errorMessage(err));
-    }
-  };
-
+  const [action, setAction] = useState<"void" | "pay" | "return" | null>(null);
+  const sales = data ?? [];
   const good = sales.filter((s) => !s.voidedAt);
   const sum = (amounts: number[]) => amounts.reduce((s, a) => s + toMinor(a, business.decimals), 0) / 10 ** business.decimals;
-  const methods = [...new Set([...business.paymentMethods.filter((m) => m.active).map((m) => m.name), ...good.map((s) => s.method)])];
-  const sold = new Map<string, { quantity: number; amounts: number[] }>();
-  for (const item of good.flatMap((s) => s.items)) {
-    const row = sold.get(item.name) ?? { quantity: 0, amounts: [] };
-    sold.set(item.name, { quantity: row.quantity + item.quantity, amounts: [...row.amounts, item.subtotal] });
-  }
-  const input = "rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900";
+  const byMethod = useMemo(() => {
+    const out = new Map<string, number[]>();
+    for (const p of good.flatMap((s) => s.payments.filter((x) => x.kind !== "refund"))) out.set(p.method, [...(out.get(p.method) ?? []), p.amount]);
+    return [...out];
+  }, [good]);
+  const done = async (next: Sale) => {
+    setOpen(next);
+    await reload();
+  };
+  const exportCsv = () =>
+    downloadCsv(`sales-${range.from}-${range.to}.csv`, [
+      ["Memo", "Date", "Cashier", "Customer", "Paid by", "Subtotal", "Discount", "Tax", "Total", "Paid", "Due", "Void reason"],
+      ...sales.map((s) => [s.memoNo, s.date, s.cashier, s.customerName, s.method, s.subtotal, s.discount, s.tax, s.total, s.paid, s.due, s.voidReason]),
+    ]);
 
   return (
-    <div className="space-y-4">
-      {all ? (
-        <div className="flex flex-wrap items-center gap-2 text-sm text-gray-600">
-          {t("From")} <input type="date" aria-label={t("From")} className={input} value={from} onChange={(e) => setFrom(e.target.value)} />
-          {t("To")} <input type="date" aria-label={t("To")} className={input} value={to} onChange={(e) => setTo(e.target.value)} />
-          <span className="text-xs">{t("Empty dates mean today.")}</span>
-        </div>
-      ) : (
-        <p className="text-sm text-gray-600">{t("Your memos of today.")}</p>
-      )}
-      <Alert message={error} />
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-8">
+    <Page error={error} loading={!data}>
+      <div className="flex flex-wrap items-center gap-2">
+        {all ? (
+          <>
+            <SearchBox value={query} onChange={setQuery} placeholder={t("Memo number, name or phone")} />
+            <label className="flex items-center gap-2 text-sm text-gray-600">
+              <input type="checkbox" className="h-4 w-4 accent-brand-600" checked={dueOnly} onChange={(e) => setDueOnly(e.target.checked)} />
+              {t("With dues")}
+            </label>
+            <Button variant="secondary" onClick={exportCsv} disabled={!sales.length}><Download className="h-4 w-4" /> {t("Export")}</Button>
+          </>
+        ) : (
+          <p className="text-sm text-gray-600">{t("Your memos of today.")}</p>
+        )}
+      </div>
+      {all && !searching && <DateRange range={range} />}
+
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
         <Stat label={t("Total sales")} value={money(sum(good.map((s) => s.total)))} />
         <Stat label={t("Memos")} value={number(good.length)} />
         {has("discounts") && <Stat label={t("Discounts")} value={money(sum(good.map((s) => s.discount)))} />}
         {has("tax") && <Stat label={business.taxName} value={money(sum(good.map((s) => s.tax)))} />}
-        {methods.map((m) => (
-          <Stat key={m} label={t(m)} value={money(sum(good.filter((s) => s.method === m).map((s) => s.total)))} />
-        ))}
+        {has("customers") && <Stat label={t("Due")} value={money(sum(good.map((s) => s.due)))} />}
+        {byMethod.map(([m, amounts]) => <Stat key={m} label={t(m)} value={money(sum(amounts))} />)}
       </div>
 
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <section className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
-          <table className="w-full text-left text-sm text-gray-700">
-            <thead className="bg-gray-50 text-xs uppercase text-gray-500">
-              <tr>
-                {["Memo", "Date & time", "Cashier", "Paid by"].map((h) => (
-                  <th key={h} className="px-3 py-2">{t(h)}</th>
-                ))}
-                <th className="px-3 py-2 text-right">{t("Total")}</th>
-                <th className="px-3 py-2" />
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {sales.map((s) => (
-                <tr key={s.id} className={s.voidedAt ? "opacity-50" : ""}>
-                  <td className="px-3 py-2 font-semibold text-gray-900">#{s.memoNo}</td>
-                  <td className="whitespace-nowrap px-3 py-2">{date(s.createdAt, true)}</td>
-                  <td className="px-3 py-2">{s.cashier}</td>
-                  <td className="px-3 py-2">{s.voidedAt ? `${t("VOID")}: ${s.voidReason}` : t(s.method)}</td>
-                  <td className={`px-3 py-2 text-right font-medium tabular-nums ${s.voidedAt ? "line-through" : "text-gray-900"}`}>{money(s.total)}</td>
-                  <td className="px-3 py-2 text-right">
-                    <Button variant="ghost" className="py-1" onClick={() => setOpen(s)}>{t("View")}</Button>
-                  </td>
-                </tr>
-              ))}
-              {sales.length === 0 && (
-                <tr><td colSpan={6} className="px-3 py-8 text-center text-gray-500">{t("No sales in this period.")}</td></tr>
-              )}
-            </tbody>
-          </table>
-        </section>
+      <Section>
+        <Table
+          rows={sales}
+          empty={t("No sales in this period.")}
+          onRow={setOpen}
+          columns={[
+            { head: t("Memo"), cell: (s) => <b className="text-gray-900">#{s.memoNo}</b> },
+            { head: t("Date & time"), cell: (s) => <span className="whitespace-nowrap">{date(s.createdAt, true)}</span> },
+            { head: t("Customer"), cell: (s) => s.customerName || s.customerPhone || "—" },
+            { head: t("Cashier"), cell: (s) => s.cashier },
+            { head: t("Paid by"), cell: (s) => s.method.split(" + ").map(t).join(" + ") },
+            {
+              head: t("Status"),
+              cell: (s) =>
+                s.voidedAt ? <Badge tone="red">{t("VOID")}</Badge> : s.due > 0 ? <Badge tone="amber">{t("Due")} {money(s.due)}</Badge> : s.returns.length ? <Badge>{t("Returned")}</Badge> : <Badge tone="green">{t("Paid")}</Badge>,
+            },
+            { head: t("Total"), num: true, cell: (s) => <span className={s.voidedAt ? "text-gray-400 line-through" : "font-semibold text-gray-900"}>{money(s.total)}</span> },
+          ]}
+        />
+      </Section>
 
-        <section className="rounded-lg border border-gray-200 bg-white">
-          <h2 className="border-b border-gray-200 px-4 py-3 text-sm font-semibold text-gray-900">{t("Products sold")}</h2>
-          <ul className="divide-y divide-gray-100 text-sm">
-            {[...sold].sort((a, b) => b[1].quantity - a[1].quantity).map(([name, row]) => (
-              <li key={name} className="flex gap-3 px-4 py-2 text-gray-700">
-                <span className="min-w-0 flex-1 break-words">{name}</span>
-                <span className="tabular-nums">× {number(row.quantity)}</span>
-                <span className="w-24 text-right font-medium tabular-nums text-gray-900">{money(sum(row.amounts))}</span>
-              </li>
-            ))}
-            {sold.size === 0 && <li className="px-4 py-6 text-center text-gray-500">{t("Nothing yet.")}</li>}
-          </ul>
-        </section>
-      </div>
-
-      {open && (
+      {open && !action && (
         <MemoDialog sale={open} onClose={() => setOpen(null)}>
-          {user.permissions.includes("sales.void") && !open.voidedAt && (
-            <Button variant="danger" className="mr-auto" onClick={() => { setVoiding(open); setOpen(null); setVoidError(null); }}>
-              {t("Void memo")}
-            </Button>
+          {!open.voidedAt && (
+            <span className="mr-auto flex flex-wrap gap-2">
+              {open.due > 0 && may("sales.create") && <Button variant="secondary" onClick={() => setAction("pay")}><Banknote className="h-4 w-4" /> {t("Collect due")}</Button>}
+              {may("sales.refund") && open.items.some((i) => i.quantity > i.returned) && <Button variant="secondary" onClick={() => setAction("return")}><Undo2 className="h-4 w-4" /> {t("Return")}</Button>}
+              {may("sales.void") && !open.returns.length && <Button variant="ghost" className="!text-[#dc2626]" onClick={() => setAction("void")}><Ban className="h-4 w-4" /> {t("Void")}</Button>}
+            </span>
           )}
+          {open.voidedAt && <p className="mr-auto self-center text-sm text-[#dc2626]">{t("Reason")}: {open.voidReason}</p>}
         </MemoDialog>
       )}
-      {voiding && (
-        <Modal open title={`${t("Void memo")} #${voiding.memoNo}`} onClose={() => setVoiding(null)}>
-          <form onSubmit={submitVoid} className="space-y-4">
-            <p className="text-sm text-gray-600">{t("The memo stays in the list but no longer counts. This can't be undone.")}</p>
-            <Alert message={voidError} />
-            <TextField label={t("Reason")} autoFocus required maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} />
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="secondary" onClick={() => setVoiding(null)}>{t("Cancel")}</Button>
-              <Button type="submit" variant="danger">{t("Void memo")}</Button>
-            </div>
-          </form>
-        </Modal>
+      {open && action === "void" && (
+        <FormDialog title={`${t("Void memo")} #${open.memoNo}`} submit={t("Void memo")} fields={[{ name: "reason", label: t("Reason"), required: true, wide: true }]} onClose={() => setAction(null)} onSubmit={async (v) => done(await api.voidSale(open.id, v.reason))}>
+          <p className="text-sm text-gray-600">{t("The memo stays on record but no longer counts. Money and stock are given back. This can't be undone.")}</p>
+        </FormDialog>
       )}
-    </div>
+      {open && action === "pay" && (
+        <PayDialog title={`${t("Collect due")} — #${open.memoNo}`} due={open.due} onClose={() => setAction(null)} onPay={async (amount, methodId) => done(await api.payDue(open.id, { amount, methodId }))} />
+      )}
+      {open && action === "return" && <ReturnDialog sale={open} onClose={() => setAction(null)} onDone={done} />}
+    </Page>
+  );
+}
+
+function ReturnDialog({ sale, onClose, onDone }: { sale: Sale; onClose: () => void; onDone: (s: Sale) => Promise<void> }) {
+  const { business, t, money, number } = useBusiness();
+  const methods = business.paymentMethods.filter((m) => m.active);
+  const [quantities, setQuantities] = useState<Record<string, string>>({});
+  const [methodId, setMethodId] = useState(methods[0]?.id ?? "");
+  const [reason, setReason] = useState("");
+  const [restock, setRestock] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const submit = async () => {
+    const items = Object.entries(quantities).map(([itemId, q]) => ({ itemId, quantity: Number(latinDigits(q).replace(",", ".")) })).filter((i) => i.quantity > 0);
+    if (!items.length) return setError(t("Choose what is returned"));
+    if (!reason.trim()) return setError(t("Give a reason"));
+    try {
+      const next = await api.returnSale(sale.id, { items, methodId, reason, restock });
+      onClose();
+      await onDone(next);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+  return (
+    <Modal open title={`${t("Return")} — ${t("Memo")} #${sale.memoNo}`} onClose={onClose} footer={<div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>{t("Cancel")}</Button><Button onClick={() => void submit()}>{t("Return")}</Button></div>}>
+      <div className="space-y-3">
+        <Alert message={error} />
+        {sale.items.filter((i) => i.quantity > i.returned).map((i) => (
+          <label key={i.id} className="flex items-center gap-3 text-sm">
+            <span className="min-w-0 flex-1">
+              <span className="block font-medium text-gray-900">{i.name}</span>
+              <span className="text-gray-500">{money(i.unitPrice)} · {t("up to")} {number(i.quantity - i.returned)}</span>
+            </span>
+            <input className="control !w-24 text-right" inputMode="decimal" placeholder="0" aria-label={`${t("Return")} ${i.name}`} value={quantities[i.id] ?? ""} onChange={(e) => setQuantities({ ...quantities, [i.id]: e.target.value })} />
+          </label>
+        ))}
+        <select className="control" aria-label={t("Money goes back by")} value={methodId} onChange={(e) => setMethodId(e.target.value)}>
+          {methods.map((m) => <option key={m.id} value={m.id}>{t("Money goes back by")}: {t(m.name)}</option>)}
+        </select>
+        <input className="control" placeholder={t("Reason")} aria-label={t("Reason")} maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} />
+        <label className="flex items-center gap-2 text-sm text-gray-700">
+          <input type="checkbox" className="h-4 w-4 accent-brand-600" checked={restock} onChange={(e) => setRestock(e.target.checked)} />
+          {t("Put the goods back in stock")}
+        </label>
+      </div>
+    </Modal>
   );
 }
