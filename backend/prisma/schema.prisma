@@ -1,0 +1,95 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id           String   @id @default(uuid())
+  username     String   @unique
+  name         String
+  passwordHash String
+  /// ADMIN | CASHIER
+  role         String
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  sales        Sale[]   @relation("cashier")
+  voided       Sale[]   @relation("voider")
+}
+
+model FoodItem {
+  id        String     @id @default(uuid())
+  name      String
+  /// Normalized name, so a food can't be listed twice. Null once deleted.
+  nameKey   String?    @unique
+  /// Extra English search words; never shown.
+  nameEn    String     @default("")
+  /// cakes | drinks | snacks | meals | fruits
+  category  String
+  unitPrice Decimal    @db.Decimal(10, 2)
+  icon      String
+  imageUrl  String?
+  active    Boolean    @default(true)
+  sortOrder Int
+  deletedAt DateTime?
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @default(now()) @updatedAt
+  lines     SaleItem[]
+}
+
+/// One cash memo. Never edited or deleted; a wrong one is voided.
+model Sale {
+  id            String     @id @default(uuid())
+  memoNo        Int        @unique @default(autoincrement())
+  /// Sent by the till, so that a repeated request can't make a second memo.
+  clientKey     String     @unique
+  /// The calendar day in Asia/Dhaka.
+  date          DateTime   @db.Date
+  createdAt     DateTime   @default(now())
+  customerName  String     @default("")
+  customerPhone String     @default("")
+  subtotal      Decimal    @db.Decimal(14, 2)
+  discount      Decimal    @default(0) @db.Decimal(14, 2)
+  total         Decimal    @db.Decimal(14, 2)
+  /// CASH | BKASH | NAGAD | CARD
+  method        String
+  received      Decimal    @db.Decimal(14, 2)
+  change        Decimal    @db.Decimal(14, 2)
+  cashier       User       @relation("cashier", fields: [cashierId], references: [id])
+  cashierId     String
+  voidedAt      DateTime?
+  voidReason    String?
+  voidedBy      User?      @relation("voider", fields: [voidedById], references: [id])
+  voidedById    String?
+  items         SaleItem[]
+
+  @@index([date])
+}
+
+/// Name and price are copies from the moment of sale.
+model SaleItem {
+  id        String    @id @default(uuid())
+  position  Int
+  name      String
+  unitPrice Decimal   @db.Decimal(10, 2)
+  quantity  Int
+  subtotal  Decimal   @db.Decimal(14, 2)
+  sale      Sale      @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  saleId    String
+  food      FoodItem? @relation(fields: [foodId], references: [id], onDelete: SetNull)
+  foodId    String?
+
+  @@index([saleId])
+}
+
+/// What the memo says about the shop (one row).
+model Shop {
+  id      Int    @id @default(1)
+  name    String @default("Supershop")
+  address String @default("")
+  phone   String @default("")
+  footer  String @default("Thank you. Please come again.")
+}

@@ -1,0 +1,10 @@
+{
+  "name": "supershop",
+  "private": true,
+  "scripts": {
+    "setup": "npm install --prefix backend && npm install --prefix app && npm run migrate --prefix backend && npm run seed --prefix backend",
+    "build": "npm run build --prefix app && npm run typecheck --prefix backend",
+    "start": "npm start --prefix backend",
+    "test": "npm test --prefix backend"
+  }
+}

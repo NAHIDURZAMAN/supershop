@@ -1,0 +1,16 @@
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: supershop
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      POSTGRES_DB: supershop
+    ports: ["127.0.0.1:5440:5432"]
+    volumes: ["dbdata:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U supershop"]
+      interval: 3s
+      retries: 20
+volumes:
+  dbdata:
