@@ -1,58 +1,87 @@
 import { createHash } from "node:crypto";
-import { Router, type Response } from "express";
+import { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import { can, need, sessionOf } from "./auth.js";
+import { amount, audit, day, dayText, idOf, methodFor, money, num, period, quantity, text, todayFor } from "./common.js";
 import { prisma } from "./db.js";
 import type { Prisma } from "./generated/prisma/client.js";
 import { HttpError, ok, parse } from "./http.js";
-import { dateIn, toMinor, totals } from "./money.js";
-
-const amount = z.number().nonnegative().max(999_999_999);
+import { lineMinor, toMinor, totals } from "./money.js";
+import { moveStock } from "./stock.js";
 
 const saleSchema = z
   .object({
     clientKey: z.uuid(),
     items: z
-      .array(z.object({ id: z.uuid(), quantity: z.number().int().min(1).max(9999) }).strict())
+      .array(z.object({ id: z.uuid(), quantity, price: amount.optional(), discount: amount.default(0) }).strict())
       .min(1, "Add at least one product")
       .max(200)
       .refine((items) => new Set(items.map((i) => i.id)).size === items.length, "Each product can be listed once"),
     /** The total the cashier saw: refused if a price or the tax has changed since. */
     total: amount,
     discount: amount.default(0),
-    methodId: z.uuid("Choose a payment method"),
-    received: amount,
-    customerName: z.string().trim().max(80).default(""),
-    customerPhone: z.string().trim().max(30).default(""),
+    /** What the customer hands over. Less than the total leaves a due. */
+    payments: z.array(z.object({ methodId: z.uuid("Choose a payment method"), amount, reference: text(60).default("") }).strict()).max(6),
+    customerId: z.uuid().nullable().default(null),
+    customerName: text(80).default(""),
+    customerPhone: text(30).default(""),
+    /** A held memo or quotation that this sale completes. */
+    heldId: z.uuid().nullable().default(null),
   })
   .strict();
 
-const include = { items: { orderBy: { position: "asc" } }, cashier: { select: { name: true } } } satisfies Prisma.SaleInclude;
+const include = {
+  items: { orderBy: { position: "asc" } },
+  cashier: { select: { name: true } },
+  payments: { orderBy: { createdAt: "asc" } },
+  returns: { orderBy: { createdAt: "asc" } },
+} satisfies Prisma.SaleInclude;
 type SaleRow = Prisma.SaleGetPayload<{ include: typeof include }>;
 
-const present = (s: SaleRow) => ({
+export const presentSale = (s: SaleRow) => ({
   id: s.id,
   memoNo: s.memoNo,
-  date: s.date.toISOString().slice(0, 10),
+  date: dayText(s.date),
   createdAt: s.createdAt,
+  customerId: s.customerId,
   customerName: s.customerName,
   customerPhone: s.customerPhone,
-  subtotal: s.subtotal.toNumber(),
-  discount: s.discount.toNumber(),
+  subtotal: num(s.subtotal),
+  discount: num(s.discount),
   taxName: s.taxName,
-  taxRate: s.taxRate.toNumber(),
+  taxRate: num(s.taxRate),
   taxInclusive: s.taxInclusive,
-  tax: s.tax.toNumber(),
-  total: s.total.toNumber(),
+  tax: num(s.tax),
+  total: num(s.total),
   method: s.method,
-  isCash: s.isCash,
-  received: s.received.toNumber(),
-  change: s.change.toNumber(),
+  received: num(s.received),
+  change: num(s.change),
+  paid: num(s.paid),
+  due: s.voidedAt ? 0 : num(s.due),
   cashier: s.cashier.name,
   voidedAt: s.voidedAt,
   voidReason: s.voidReason,
-  items: s.items.map((i) => ({ name: i.name, unitPrice: i.unitPrice.toNumber(), quantity: i.quantity, subtotal: i.subtotal.toNumber() })),
+  items: s.items.map((i) => ({
+    id: i.id,
+    name: i.name,
+    unitPrice: num(i.unitPrice),
+    quantity: num(i.quantity),
+    discount: num(i.discount),
+    subtotal: num(i.subtotal),
+    returned: num(i.returned),
+  })),
+  payments: s.payments.map((p) => ({ kind: p.kind, method: p.method, amount: num(p.amount), reference: p.reference, createdAt: p.createdAt })),
+  returns: s.returns.map((r) => ({ amount: num(r.amount), refunded: num(r.refunded), reason: r.reason, userName: r.userName, createdAt: r.createdAt })),
 });
+
+/** One memo of this business; without "view all", only one's own. */
+async function findSale(req: Request) {
+  const { business, user } = sessionOf(req);
+  const own = !can(req, "sales.view_all") && !can(req, "sales.refund");
+  const sale = await prisma.sale.findFirst({ where: { id: idOf(req.params.id), businessId: business.id, ...(own && { cashierId: user.id }) }, include });
+  if (!sale) throw new HttpError(404, "Memo not found");
+  return sale;
+}
 
 export const salesRoutes = Router();
 
@@ -72,46 +101,80 @@ salesRoutes.post("/", need("sales.create"), async (req, res) => {
     if (sale.requestHash !== hash || sale.cashierId !== user.id) {
       throw new HttpError(409, `This cart was already saved as memo #${sale.memoNo}, before your last changes. Check it under Sales before selling again.`, "ALREADY_SAVED");
     }
-    ok(out, present(sale));
+    ok(out, presentSale(sale));
     return true;
   };
   if (await repeated(res)) return;
 
-  if (input.discount > 0 && (!has("discounts") || !can(req, "sales.discount"))) throw new HttpError(403, "You can't give a discount");
-  const method = await prisma.paymentMethod.findFirst({ where: { id: input.methodId, businessId, active: true } });
-  if (!method) throw new HttpError(409, "That payment method is no longer available.");
+  const discounting = input.discount > 0 || input.items.some((i) => i.discount > 0);
+  if (discounting && (!has("discounts") || !can(req, "sales.discount"))) throw new HttpError(403, "You can't give a discount");
 
-  const quantities = new Map(input.items.map((i) => [i.id, i.quantity]));
+  const asked = new Map(input.items.map((i) => [i.id, i]));
   const products = await prisma.product.findMany({
-    where: { id: { in: [...quantities.keys()] }, businessId, active: true, deletedAt: null },
-    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+    where: { id: { in: [...asked.keys()] }, businessId, active: true, deletedAt: null },
+    include: { parent: { select: { name: true } } },
   });
-  // Prices and tax come from the server, never from the browser.
-  const lines = products.map((p) => ({ productId: p.id, name: p.name, unitPrice: p.unitPrice.toNumber(), quantity: quantities.get(p.id)! }));
+  if (products.length !== input.items.length) throw new HttpError(409, "A product in this memo is no longer sold. Check the bill and try again.");
   const { decimals } = business;
-  const taxRate = has("tax") ? business.taxRate.toNumber() : 0;
-  const bill = totals({ lines, discount: input.discount, taxRate, taxInclusive: business.taxInclusive, decimals });
   const minor = (n: number) => toMinor(n, decimals);
-  if (products.length !== input.items.length || minor(bill.total) !== minor(input.total)) {
-    throw new HttpError(409, "Prices have just changed. Check the bill and try again.");
-  }
+
+  // In the order they were picked. Prices and tax come from the server, unless this person may change prices.
+  const lines = input.items.map((item) => {
+    const p = products.find((x) => x.id === item.id)!;
+    const name = p.parent ? `${p.parent.name} - ${p.variant}` : p.name;
+    if (!p.weighed && !Number.isInteger(item.quantity)) throw new HttpError(422, `${name} is sold in whole numbers`);
+    const listed = num(p.unitPrice);
+    if (item.price !== undefined && minor(item.price) !== minor(listed) && !can(req, "sales.price")) throw new HttpError(403, "You can't change prices");
+    const line = { productId: p.id, name, unitPrice: item.price ?? listed, quantity: item.quantity, discount: item.discount, unitCost: num(p.costPrice) };
+    if (lineMinor(line, decimals) < 0) throw new HttpError(422, `The discount on ${name} is more than its price`);
+    return line;
+  });
+  const taxRate = has("tax") ? num(business.taxRate) : 0;
+  const bill = totals({ lines, discount: input.discount, taxRate, taxInclusive: business.taxInclusive, decimals });
+  if (minor(bill.total) !== minor(input.total)) throw new HttpError(409, "Prices have just changed. Check the bill and try again.");
   if (minor(input.discount) > minor(bill.subtotal)) throw new HttpError(422, "The discount is more than the bill.");
-  const received = method.isCash ? input.received : bill.total;
-  if (minor(received) < minor(bill.total)) throw new HttpError(422, "The amount received is less than the total.");
+
+  // Cash may be more than is owed (change is given); other methods may not.
+  const tendered: ((typeof input.payments)[number] & { method: Awaited<ReturnType<typeof methodFor>> })[] = [];
+  for (const p of input.payments) if (p.amount > 0) tendered.push({ ...p, method: await methodFor(req, p.methodId) });
+  const sum = (list: { amount: number }[]) => list.reduce((s, p) => s + minor(p.amount), 0);
+  const received = sum(tendered);
+  const total = minor(bill.total);
+  if (sum(tendered.filter((p) => !p.method.isCash)) > total) throw new HttpError(422, "Only cash can be more than the total.");
+  const change = Math.max(received - total, 0);
+  const due = Math.max(total - received, 0);
+
+  const customer = input.customerId ? await prisma.customer.findFirst({ where: { id: input.customerId, businessId } }) : null;
+  if (input.customerId && !customer) throw new HttpError(422, "Choose the customer again");
+  if (due && !(has("customers") && customer)) throw new HttpError(422, "The amount received is less than the total. Choose a customer to leave a due.");
+
+  const unit = 10 ** decimals;
+  const today = day(todayFor(business));
+  // Change comes out of the cash.
+  let back = change;
+  const payments = tendered.map((p) => {
+    const off = p.method.isCash ? Math.min(back, minor(p.amount)) : 0;
+    back -= off;
+    return {
+      businessId, kind: "sale", amount: (minor(p.amount) - off) / unit, method: p.method.name, isCash: p.method.isCash,
+      reference: p.reference, date: today, userId: user.id, customerId: customer?.id,
+    };
+  });
 
   try {
     const sale = await prisma.$transaction(async (tx) => {
       // Locks the business row until the sale is in, so memo numbers follow on without gaps.
       const { nextMemoNo } = await tx.business.update({ where: { id: businessId }, data: { nextMemoNo: { increment: 1 } }, select: { nextMemoNo: true } });
-      return tx.sale.create({
+      const made = await tx.sale.create({
         data: {
           businessId,
           memoNo: nextMemoNo - 1,
           clientKey: input.clientKey,
           requestHash: hash,
-          date: new Date(`${dateIn(business.timeZone)}T00:00:00Z`),
-          customerName: has("customers") ? input.customerName : "",
-          customerPhone: has("customers") ? input.customerPhone : "",
+          date: today,
+          customerId: customer?.id,
+          customerName: customer?.name ?? (has("customers") ? input.customerName : ""),
+          customerPhone: customer?.phone ?? (has("customers") ? input.customerPhone : ""),
           subtotal: bill.subtotal,
           discount: input.discount,
           taxName: taxRate ? business.taxName : "",
@@ -119,17 +182,24 @@ salesRoutes.post("/", need("sales.create"), async (req, res) => {
           taxInclusive: business.taxInclusive,
           tax: bill.tax,
           total: bill.total,
-          method: method.name,
-          isCash: method.isCash,
-          received,
-          change: (minor(received) - minor(bill.total)) / 10 ** decimals,
+          method: [...new Set(tendered.map((p) => p.method.name))].join(" + ") || "Due",
+          isCash: tendered.some((p) => p.method.isCash),
+          received: received / unit,
+          change: change / unit,
+          paid: (total - due) / unit,
+          due: due / unit,
           cashierId: user.id,
-          items: { create: lines.map((l, position) => ({ ...l, position, subtotal: (minor(l.unitPrice) * l.quantity) / 10 ** decimals })) },
+          items: { create: lines.map((l, position) => ({ ...l, position, subtotal: lineMinor(l, decimals) / unit })) },
+          payments: { create: payments.filter((p) => p.amount > 0).map(({ businessId: b, customerId, ...p }) => ({ ...p, business: { connect: { id: b } }, ...(customerId && { customer: { connect: { id: customerId } } }) })) },
         },
-        include,
       });
+      for (const line of lines) {
+        await moveStock(tx, { businessId, productId: line.productId, quantity: -line.quantity, type: "sale", refId: made.id, note: `#${made.memoNo}`, userName: user.name }, !business.allowNegativeStock);
+      }
+      if (input.heldId) await tx.heldSale.deleteMany({ where: { id: input.heldId, businessId } });
+      return tx.sale.findUniqueOrThrow({ where: { id: made.id }, include });
     });
-    ok(res, present(sale), 201);
+    ok(res, presentSale(sale), 201);
   } catch (err) {
     // The same request arrived twice at once: the other one saved it.
     if ((err as { code?: string }).code === "P2002" && (await repeated(res))) return;
@@ -137,30 +207,148 @@ salesRoutes.post("/", need("sales.create"), async (req, res) => {
   }
 });
 
-/** Memos of a period, newest first. Without "view all", only one's own memos of today. */
+/** Memos of a period, newest first; or a search over all dates. Without "view all", only one's own memos of today. */
 salesRoutes.get("/", async (req, res) => {
   const { business, user } = sessionOf(req);
-  const today = dateIn(business.timeZone);
-  const q = parse(z.object({ from: z.iso.date().optional(), to: z.iso.date().optional() }), req.query);
   const own = !can(req, "sales.view_all");
-  // One date alone means: from it until today, or (for "to") just that day.
-  const from = own ? today : (q.from ?? q.to ?? today);
-  const to = own ? today : (q.to ?? today);
-  const sales = await prisma.sale.findMany({
-    where: { businessId: business.id, date: { gte: new Date(`${from}T00:00:00Z`), lte: new Date(`${to}T00:00:00Z`) }, ...(own && { cashierId: user.id }) },
-    orderBy: { memoNo: "desc" },
-    include,
-  });
-  ok(res, { today, sales: sales.map(present) });
+  const dates = period(req);
+  const q = own ? "" : String(req.query.q ?? "").trim().slice(0, 60);
+  const dueOnly = !own && req.query.due === "true";
+  const memoNo = /^#?\d{1,9}$/.test(q) ? Number(q.replace("#", "")) : null;
+  const where: Prisma.SaleWhereInput = {
+    businessId: business.id,
+    ...(own && { cashierId: user.id, date: day(dates.today) }),
+    ...(!own && !q && !dueOnly && { date: { gte: day(dates.from), lte: day(dates.to) } }),
+    ...(dueOnly && { due: { gt: 0 }, voidedAt: null }),
+    ...(q && { OR: [...(memoNo ? [{ memoNo }] : []), { customerName: { contains: q, mode: "insensitive" as const } }, { customerPhone: { contains: q } }] }),
+  };
+  const sales = await prisma.sale.findMany({ where, orderBy: { memoNo: "desc" }, include, take: 500 });
+  ok(res, { today: dates.today, sales: sales.map(presentSale) });
 });
 
-/** A wrong memo stays on record, marked void, and no longer counts. */
+salesRoutes.get("/:id", async (req, res) => ok(res, presentSale(await findSale(req))));
+
+/** A wrong memo stays on record, marked void: its money is returned and its stock comes back. */
 salesRoutes.post("/:id/void", need("sales.void"), async (req, res) => {
-  const id = parse(z.uuid("Not found"), req.params.id);
-  const { reason } = parse(z.object({ reason: z.string().trim().min(1, "Give a reason").max(200) }), req.body);
+  const { reason } = parse(z.object({ reason: text(200).min(1, "Give a reason") }), req.body);
   const { business, user } = sessionOf(req);
-  const where = { id, businessId: business.id };
-  const { count } = await prisma.sale.updateMany({ where: { ...where, voidedAt: null }, data: { voidedAt: new Date(), voidReason: reason, voidedById: user.id } });
-  if (!count) throw new HttpError(409, "This memo is already void or doesn't exist.");
-  ok(res, present(await prisma.sale.findFirstOrThrow({ where, include })));
+  const sale = await prisma.sale.findFirst({ where: { id: idOf(req.params.id), businessId: business.id }, include });
+  if (!sale || sale.voidedAt) throw new HttpError(409, "This memo is already void or doesn't exist.");
+  if (sale.returns.length) throw new HttpError(422, "Goods were returned from this memo, so it can't be voided.");
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.sale.updateMany({ where: { id: sale.id, voidedAt: null, returns: { none: {} } }, data: { voidedAt: new Date(), voidReason: reason, voidedById: user.id } });
+    if (!count) throw new HttpError(409, "This memo has changed. Check it again.");
+    // Money already taken is shown going back out, not erased.
+    for (const p of await tx.payment.findMany({ where: { saleId: sale.id } })) {
+      const { id: _id, createdAt: _at, ...copy } = p;
+      await tx.payment.create({ data: { ...copy, kind: "refund", amount: p.amount.negated(), date: day(todayFor(business)), userId: user.id } });
+    }
+    for (const item of sale.items) {
+      if (item.productId) await moveStock(tx, { businessId: business.id, productId: item.productId, quantity: num(item.quantity), type: "void", refId: sale.id, note: `#${sale.memoNo}`, userName: user.name });
+    }
+    await audit(req, "sale.void", `#${sale.memoNo}: ${reason}`, tx);
+  });
+  ok(res, presentSale(await prisma.sale.findUniqueOrThrow({ where: { id: sale.id }, include })));
+});
+
+/** Collects some or all of what is still owed on a memo. */
+salesRoutes.post("/:id/pay", need("sales.create"), async (req, res) => {
+  const input = parse(z.object({ methodId: z.uuid(), amount: amount.positive("Enter the amount"), reference: text(60).default("") }), req.body);
+  const { business, user } = sessionOf(req);
+  const sale = await findSale(req);
+  const method = await methodFor(req, input.methodId);
+  const value = money(business, input.amount);
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.sale.updateMany({ where: { id: sale.id, voidedAt: null, due: { gte: value } }, data: { due: { decrement: value }, paid: { increment: value } } });
+    if (!count) throw new HttpError(422, "That is more than is due.");
+    await tx.payment.create({
+      data: { businessId: business.id, kind: "due", amount: value, method: method.name, isCash: method.isCash, reference: input.reference, date: day(todayFor(business)), userId: user.id, saleId: sale.id, customerId: sale.customerId },
+    });
+  });
+  ok(res, presentSale(await findSale(req)));
+});
+
+/** Takes goods back. Their value first reduces what is owed; the rest is paid back. */
+salesRoutes.post("/:id/return", need("sales.refund"), async (req, res) => {
+  const input = parse(
+    z.object({
+      items: z.array(z.object({ itemId: z.uuid(), quantity })).min(1, "Choose what is returned"),
+      methodId: z.uuid("Choose how the money goes back"),
+      reason: text(200).min(1, "Give a reason"),
+      restock: z.boolean().default(true),
+    }),
+    req.body,
+  );
+  const { business, user } = sessionOf(req);
+  const sale = await findSale(req);
+  if (sale.voidedAt) throw new HttpError(422, "This memo is void.");
+  const method = await methodFor(req, input.methodId);
+  // A line's share of the memo discount and tax goes back with it.
+  const share = num(sale.subtotal) ? num(sale.total) / num(sale.subtotal) : 0;
+  let value = 0;
+  let cost = 0;
+  const returned = input.items.map((r) => {
+    const item = sale.items.find((i) => i.id === r.itemId);
+    if (!item || r.quantity > num(item.quantity) - num(item.returned) + 1e-9) throw new HttpError(422, "That is more than was bought.");
+    value += (num(item.subtotal) / num(item.quantity)) * r.quantity * share;
+    cost += num(item.unitCost) * r.quantity;
+    return { ...r, name: item.name, productId: item.productId, before: num(item.returned) };
+  });
+  const already = sale.returns.reduce((s, r) => s + num(r.amount), 0);
+  value = money(business, Math.min(value, num(sale.total) - already));
+  const offDue = Math.min(value, num(sale.due));
+  const refund = money(business, value - offDue);
+  const today = day(todayFor(business));
+  await prisma.$transaction(async (tx) => {
+    for (const r of returned) {
+      // Fails if someone else returned from this line meanwhile.
+      const { count } = await tx.saleItem.updateMany({ where: { id: r.itemId, returned: r.before }, data: { returned: { increment: r.quantity } } });
+      if (!count) throw new HttpError(409, "This memo has changed. Check it again.");
+      if (input.restock && r.productId) await moveStock(tx, { businessId: business.id, productId: r.productId, quantity: r.quantity, type: "return", refId: sale.id, note: `#${sale.memoNo}`, userName: user.name });
+    }
+    await tx.sale.update({ where: { id: sale.id }, data: { due: { decrement: offDue } } });
+    await tx.saleReturn.create({
+      data: { businessId: business.id, saleId: sale.id, date: today, items: returned.map(({ name, quantity: q }) => ({ name, quantity: q })), amount: value, refunded: refund, cost: money(business, cost), reason: input.reason, userName: user.name },
+    });
+    if (refund > 0) {
+      await tx.payment.create({ data: { businessId: business.id, kind: "refund", amount: -refund, method: method.name, isCash: method.isCash, date: today, userId: user.id, saleId: sale.id, customerId: sale.customerId } });
+    }
+    await audit(req, "sale.return", `#${sale.memoNo}: ${value} (${input.reason})`, tx);
+  });
+  ok(res, presentSale(await findSale(req)));
+});
+
+// ── Held memos and quotations ───────────────────────────────────────
+export const heldRoutes = Router();
+heldRoutes.use(need("sales.create"));
+
+const heldSchema = z.object({
+  kind: z.enum(["hold", "quote"]),
+  label: text(80).default(""),
+  customerId: z.uuid().nullable().default(null),
+  total: amount,
+  cart: z.object({
+    items: z.array(z.object({ id: z.uuid(), name: text(200), unitPrice: amount, quantity, discount: amount.default(0) })).min(1, "Add at least one product").max(200),
+    discount: amount.default(0),
+  }),
+});
+const presentHeld = (h: Prisma.HeldSaleGetPayload<{ include: { customer: true } }>) => ({
+  id: h.id, kind: h.kind, label: h.label, customerId: h.customerId, customerName: h.customer?.name ?? "", cart: h.cart, total: num(h.total), userName: h.userName, createdAt: h.createdAt,
+});
+
+heldRoutes.get("/", async (req, res) => {
+  const list = await prisma.heldSale.findMany({ where: { businessId: sessionOf(req).business.id }, include: { customer: true }, orderBy: { createdAt: "desc" }, take: 200 });
+  ok(res, list.map(presentHeld));
+});
+heldRoutes.post("/", async (req, res) => {
+  const input = parse(heldSchema, req.body);
+  const { business, user } = sessionOf(req);
+  if (input.customerId && !(await prisma.customer.count({ where: { id: input.customerId, businessId: business.id } }))) throw new HttpError(422, "Choose the customer again");
+  const made = await prisma.heldSale.create({ data: { ...input, businessId: business.id, userName: user.name }, include: { customer: true } });
+  ok(res, presentHeld(made), 201);
+});
+heldRoutes.delete("/:id", async (req, res) => {
+  const { count } = await prisma.heldSale.deleteMany({ where: { id: idOf(req.params.id), businessId: sessionOf(req).business.id } });
+  if (!count) throw new HttpError(404, "Not found");
+  ok(res, null);
 });

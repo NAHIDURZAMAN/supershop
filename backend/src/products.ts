@@ -2,7 +2,9 @@ import { Router, type Request } from "express";
 import { z } from "zod";
 import { can, need, sessionOf } from "./auth.js";
 import { prisma } from "./db.js";
-import type { Product } from "./generated/prisma/client.js";
+import type { Prisma, Product } from "./generated/prisma/client.js";
+import { audit } from "./common.js";
+import { moveStock } from "./stock.js";
 import { HttpError, ok, parse, unique } from "./http.js";
 import { acceptImage, removeUpload, uploadImage } from "./uploads.js";
 
@@ -18,6 +20,14 @@ const fields = {
   attributes: z.record(z.string(), z.union([z.string().trim().max(200), z.number()])),
   icon: z.string().regex(/^[a-z0-9-]{0,40}$/, "Unknown picture"),
   active: z.boolean(),
+  sku: z.string().trim().max(40),
+  barcode: z.string().trim().max(60).transform((v) => v || null).nullable(),
+  costPrice: z.number().nonnegative().max(99_999_999),
+  weighed: z.boolean(),
+  trackStock: z.boolean(),
+  minStock: z.number().min(0).max(1_000_000),
+  parentId: z.uuid().nullable(),
+  variant: z.string().trim().max(60),
 };
 const createSchema = z
   .object({
@@ -28,6 +38,16 @@ const createSchema = z
     attributes: fields.attributes.default({}),
     icon: fields.icon.default(""),
     active: fields.active.default(true),
+    sku: fields.sku.default(""),
+    barcode: fields.barcode.default(null),
+    costPrice: fields.costPrice.default(0),
+    weighed: fields.weighed.default(false),
+    trackStock: fields.trackStock.default(false),
+    minStock: fields.minStock.default(0),
+    parentId: fields.parentId.default(null),
+    variant: fields.variant.default(""),
+    /** Stock on hand when the product is first entered. */
+    openingStock: z.number().min(0).max(1_000_000).default(0),
   })
   .strict();
 const updateSchema = z.object(fields).partial().strict();
@@ -43,6 +63,15 @@ const present = (p: Product) => ({
   icon: p.icon,
   imageUrl: p.imageUrl,
   active: p.active,
+  sku: p.sku,
+  barcode: p.barcode,
+  costPrice: p.costPrice.toNumber(),
+  weighed: p.weighed,
+  trackStock: p.trackStock,
+  stock: p.stock.toNumber(),
+  minStock: p.minStock.toNumber(),
+  parentId: p.parentId,
+  variant: p.variant,
 });
 
 /** Same product however it was typed: letter case and the two Unicode spellings of some Bengali letters. */
@@ -82,7 +111,16 @@ async function find(req: Request) {
   return product;
 }
 
-const TAKEN = "That product is already listed.";
+const TAKEN = "That product name or barcode is already listed.";
+
+/** Variant names only have to differ within their product. */
+const keyFor = (name: string, parentId: string | null, variant: string) => nameKeyOf(parentId ? `${parentId}:${variant}` : name);
+
+async function checkParent(businessId: string, parentId: string | null, variant: string) {
+  if (!parentId) return;
+  if (!variant) throw new HttpError(422, "Name the variant, such as a size or colour");
+  if (!(await prisma.product.count({ where: { id: parentId, businessId, deletedAt: null, parentId: null } }))) throw new HttpError(422, "Choose the main product again");
+}
 
 export const productRoutes = Router();
 
@@ -96,30 +134,109 @@ productRoutes.get("/", async (req, res) => {
   ok(res, products.map(present));
 });
 
+async function create(req: Request, input: z.output<typeof createSchema>, db: Prisma.TransactionClient) {
+  const { business, user } = sessionOf(req);
+  const businessId = business.id;
+  const last = await db.product.aggregate({ where: { businessId }, _max: { sortOrder: true } });
+  const { openingStock, ...data } = input;
+  const product = await db.product.create({
+    data: { ...data, trackStock: data.trackStock || openingStock > 0, businessId, nameKey: keyFor(data.name, data.parentId, data.variant), sortOrder: (last._max.sortOrder ?? 0) + 1 },
+  });
+  await moveStock(db, { businessId, productId: product.id, quantity: openingStock, type: "opening", userName: user.name });
+  return db.product.findUniqueOrThrow({ where: { id: product.id } });
+}
+
 productRoutes.post("/", need("products.manage"), async (req, res) => {
   const input = parse(createSchema, req.body);
   await check(req, input);
-  const businessId = sessionOf(req).business.id;
-  const last = await prisma.product.aggregate({ where: { businessId }, _max: { sortOrder: true } });
-  const product = await unique(TAKEN, () =>
-    prisma.product.create({ data: { ...input, businessId, nameKey: nameKeyOf(input.name), sortOrder: (last._max.sortOrder ?? 0) + 1 } }),
-  );
+  await checkParent(sessionOf(req).business.id, input.parentId, input.variant);
+  const product = await unique(TAKEN, () => prisma.$transaction((tx) => create(req, input, tx)));
   ok(res, present(product), 201);
 });
 
 productRoutes.patch("/:id", need("products.manage"), async (req, res) => {
   const input = parse(updateSchema, req.body);
-  const { id } = await find(req);
+  const before = await find(req);
   await check(req, input);
-  const product = await unique(TAKEN, () => prisma.product.update({ where: { id }, data: { ...input, ...(input.name && { nameKey: nameKeyOf(input.name) }) } }));
+  const parentId = input.parentId === undefined ? before.parentId : input.parentId;
+  if (parentId === before.id) throw new HttpError(422, "A product can't be its own variant");
+  if (parentId && (await prisma.product.count({ where: { parentId: before.id, deletedAt: null } }))) throw new HttpError(422, "This product has variants of its own");
+  await checkParent(before.businessId, parentId, input.variant ?? before.variant);
+  const nameKey = keyFor(input.name ?? before.name, parentId, input.variant ?? before.variant);
+  const product = await unique(TAKEN, () => prisma.product.update({ where: { id: before.id }, data: { ...input, nameKey } }));
+  if (input.unitPrice !== undefined && input.unitPrice !== before.unitPrice.toNumber()) await audit(req, "product.price", `${before.name}: ${before.unitPrice.toNumber()} -> ${input.unitPrice}`);
   ok(res, present(product));
+});
+
+/** Raises or lowers prices by a percentage, for one category or all. */
+productRoutes.post("/prices", need("products.manage"), async (req, res) => {
+  const input = parse(z.object({ categoryId: z.uuid().nullable(), percent: z.number().min(-90).max(500) }), req.body);
+  const { business } = sessionOf(req);
+  const products = await prisma.product.findMany({ where: { businessId: business.id, deletedAt: null, ...(input.categoryId && { categoryId: input.categoryId }) } });
+  const unit = 10 ** business.decimals;
+  await prisma.$transaction(async (tx) => {
+    for (const p of products) {
+      const next = Math.round(p.unitPrice.toNumber() * (1 + input.percent / 100) * unit) / unit;
+      if (next > 0) await tx.product.update({ where: { id: p.id }, data: { unitPrice: next } });
+    }
+    await audit(req, "product.price", `${products.length} products ${input.percent}%`, tx);
+  });
+  ok(res, { updated: products.length });
+});
+
+/** Rows of a spreadsheet. Matched by SKU, else by name. Nothing is saved unless every row is good. */
+productRoutes.post("/import", need("products.manage"), async (req, res) => {
+  const number = z.union([z.literal("").transform(() => undefined), z.coerce.number().min(0)]).optional();
+  const row = z.object({ name: fields.name, price: z.coerce.number().positive("The price must be more than 0"), cost: number, category: z.string().trim().max(40).optional(), sku: z.string().trim().max(40).optional(), barcode: z.string().trim().max(60).optional(), unit: z.string().trim().max(20).optional(), stock: number, minStock: number });
+  const { rows } = parse(z.object({ rows: z.array(z.record(z.string(), z.string())).min(1, "The file has no rows").max(2000) }), req.body);
+  const { business } = sessionOf(req);
+  const errors: string[] = [];
+  const good = rows.flatMap((raw, i) => {
+    const r = row.safeParse(raw);
+    if (r.success) return [{ ...r.data, line: i + 2 }];
+    errors.push(`Line ${i + 2}: ${r.error.issues.map((x) => `${x.path.join(".")} ${x.message}`).join(", ")}`);
+    return [];
+  });
+  if (errors.length) return void ok(res, { created: 0, updated: 0, errors: errors.slice(0, 50) });
+  let created = 0;
+  let updated = 0;
+  await unique("Two rows use the same name or barcode. Nothing was imported.", () =>
+    prisma.$transaction(
+      async (tx) => {
+        for (const r of good) {
+          let categoryId: string | null | undefined;
+          if (r.category) {
+            const where = { businessId_name: { businessId: business.id, name: r.category } };
+            categoryId = (await tx.category.upsert({ where, create: { businessId: business.id, name: r.category, position: 999 }, update: {} })).id;
+          }
+          const found = await tx.product.findFirst({
+            where: { businessId: business.id, deletedAt: null, ...(r.sku ? { OR: [{ sku: r.sku }, { nameKey: nameKeyOf(r.name) }] } : { nameKey: nameKeyOf(r.name) }) },
+          });
+          const data = { name: r.name, unitPrice: r.price, ...(r.cost !== undefined && { costPrice: r.cost }), ...(categoryId && { categoryId }), ...(r.sku && { sku: r.sku }), ...(r.barcode && { barcode: r.barcode }), ...(r.unit && { unit: r.unit }), ...(r.minStock !== undefined && { minStock: r.minStock }) };
+          if (found) {
+            await tx.product.update({ where: { id: found.id }, data: { ...data, nameKey: keyFor(r.name, found.parentId, found.variant) } });
+            updated++;
+          } else {
+            await create(req, createSchema.parse({ ...data, openingStock: r.stock ?? 0 }), tx);
+            created++;
+          }
+        }
+        await audit(req, "product.import", `${created} new, ${updated} changed`, tx);
+      },
+      { timeout: 120_000 },
+    ),
+  );
+  ok(res, { created, updated, errors: [] });
 });
 
 /** A product that was sold is only hidden, so old memos stay linked. */
 productRoutes.delete("/:id", need("products.manage"), async (req, res) => {
   const product = await find(req);
-  if (await prisma.saleItem.count({ where: { productId: product.id } })) {
-    await prisma.product.update({ where: { id: product.id }, data: { deletedAt: new Date(), active: false, nameKey: null } });
+  const family = [product.id, ...(await prisma.product.findMany({ where: { parentId: product.id }, select: { id: true } })).map((v) => v.id)];
+  const inFamily = { productId: { in: family } };
+  const used = (await prisma.saleItem.count({ where: inFamily })) + (await prisma.purchaseItem.count({ where: inFamily })) + (await prisma.stockMovement.count({ where: inFamily }));
+  if (used) {
+    await prisma.product.updateMany({ where: { id: { in: family } }, data: { deletedAt: new Date(), active: false, nameKey: null, barcode: null } });
   } else {
     await prisma.product.delete({ where: { id: product.id } });
     await removeUpload(product.imageUrl);

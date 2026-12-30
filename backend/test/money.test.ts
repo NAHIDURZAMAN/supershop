@@ -16,3 +16,7 @@ test("the day is the business's", () => {
   assert.equal(dateIn("Asia/Dhaka", at), "2026-12-31");
   assert.equal(dateIn("America/New_York", at), "2026-12-30");
 });
+test("weighed goods and line discounts", () => {
+  const lines = [{ unitPrice: 120, quantity: 1.25, discount: 10 }, { unitPrice: 99.99, quantity: 0.333 }];
+  assert.equal(totals({ ...base, lines, discount: 0 }).total, 173.3);
+});

@@ -22,7 +22,7 @@ export const setupRoutes = Router();
 /** Public: whether the wizard is needed, and how the sign-in screen should look. */
 setupRoutes.get("/", async (_req, res) => {
   // With several businesses on one server there is no single brand to show.
-  const [first, second] = await prisma.business.findMany({ take: 2, select: { name: true, language: true, logoUrl: true } });
+  const [first, second] = await prisma.business.findMany({ take: 2, select: { name: true, language: true, logoUrl: true, brandColor: true } });
   ok(res, { needed: !first, templates: first ? [] : TEMPLATES, brand: first && !second ? first : null });
 });
 

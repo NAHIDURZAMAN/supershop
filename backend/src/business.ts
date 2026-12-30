@@ -48,6 +48,8 @@ export const profileFields = {
   receiptFooter: text(),
   receiptWidth: z.union([z.literal(58), z.literal(80), z.literal(210)]),
   receiptShowCashier: z.boolean(),
+  brandColor: z.string().regex(/^#[0-9a-fA-F]{6}$/, "Pick a colour"),
+  allowNegativeStock: z.boolean(),
 };
 
 const attribute = z
@@ -67,7 +69,7 @@ export async function presentBusiness(business: Business) {
     prisma.paymentMethod.findMany({ where, orderBy, select: { id: true, name: true, isCash: true, active: true } }),
     prisma.sale.count({ where }),
   ]);
-  const { nextMemoNo: _n, createdAt: _c, taxRate, ...rest } = business;
+  const { nextMemoNo: _n, nextPurchaseNo: _p, createdAt: _c, taxRate, ...rest } = business;
   return { ...rest, taxRate: taxRate.toNumber(), categories, attributes, paymentMethods, hasSales: sales > 0 };
 }
 

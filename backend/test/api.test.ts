@@ -35,7 +35,14 @@ const setup = {
   paymentMethods: [{ name: "Cash", isCash: true }, { name: "Card", isCash: false }],
   owner: { name: "Owner", username: "boss", password: "owner-password" },
 };
-const sale = (extra = {}) => ({ clientKey: randomUUID(), items: [{ id: tea, quantity: 2 }], total: 22, discount: 0, methodId: cash, received: 50, ...extra });
+const sale = ({ methodId, received, ...extra }: Record<string, unknown> = {}) => ({
+  clientKey: randomUUID(),
+  items: [{ id: tea, quantity: 2 }],
+  total: 22,
+  discount: 0,
+  payments: [{ methodId: methodId ?? cash, amount: received ?? 50 }],
+  ...extra,
+});
 
 before(async () => {
   server = app.listen(0);
@@ -73,7 +80,7 @@ test("a sale: tax, change, memo numbers, and no double charge", async () => {
   const both = await Promise.all([owner("POST", "/sales", twice), owner("POST", "/sales", twice)]);
   assert.deepEqual(both.map((r) => r.status).sort(), [200, 201]);
   assert.equal(both[0].data.id, both[1].data.id);
-  assert.equal((await owner("POST", "/sales", sale({ methodId: card, received: 0 }))).data.memoNo, 3);
+  assert.equal((await owner("POST", "/sales", sale({ methodId: card, received: 22 }))).data.memoNo, 3);
 
   assert.equal((await owner("POST", "/sales", sale({ total: 20 }))).status, 409, "a total without tax is refused");
   assert.equal((await owner("POST", "/sales", sale({ received: 5 }))).status, 422);

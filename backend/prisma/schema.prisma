@@ -47,6 +47,11 @@ model Business {
   receiptWidth       Int      @default(80)
   receiptShowCashier Boolean  @default(true)
   nextMemoNo         Int      @default(1)
+  nextPurchaseNo     Int      @default(1)
+  /// Accent colour of the interface, "#rrggbb".
+  brandColor         String   @default("#4f46e5")
+  /// Whether the till may sell more than the counted stock.
+  allowNegativeStock Boolean  @default(true)
   createdAt          DateTime @default(now())
 
   users          User[]
@@ -56,6 +61,16 @@ model Business {
   paymentMethods PaymentMethod[]
   products       Product[]
   sales          Sale[]
+  customers      Customer[]
+  suppliers      Supplier[]
+  purchases      Purchase[]
+  movements      StockMovement[]
+  payments       Payment[]
+  expenses       Expense[]
+  shifts         Shift[]
+  held           HeldSale[]
+  returns        SaleReturn[]
+  audit          AuditLog[]
 }
 
 model Role {
@@ -139,6 +154,19 @@ model Product {
   category   Category?  @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   unit       String     @default("")
   unitPrice  Decimal    @db.Decimal(14, 3)
+  sku        String     @default("")
+  barcode    String?
+  costPrice  Decimal    @default(0) @db.Decimal(14, 3)
+  /// Sold by weight or length: the quantity may have decimals.
+  weighed    Boolean    @default(false)
+  trackStock Boolean    @default(false)
+  stock      Decimal    @default(0) @db.Decimal(14, 3)
+  minStock   Decimal    @default(0) @db.Decimal(14, 3)
+  /// A variant (size, colour…) points at the product it belongs to.
+  parentId   String?
+  parent     Product?   @relation("variants", fields: [parentId], references: [id], onDelete: Cascade)
+  variants   Product[]  @relation("variants")
+  variant    String     @default("")
   /// Attribute id -> value.
   attributes Json       @default("{}")
   /// Built-in drawing; empty shows the first letter.
@@ -150,8 +178,11 @@ model Product {
   createdAt  DateTime   @default(now())
   updatedAt  DateTime   @default(now()) @updatedAt
   lines      SaleItem[]
+  movements  StockMovement[]
+  bought     PurchaseItem[]
 
   @@unique([businessId, nameKey])
+  @@unique([businessId, barcode])
 }
 
 /// One memo. Never edited or deleted; a wrong one is voided.
@@ -169,6 +200,13 @@ model Sale {
   createdAt     DateTime   @default(now())
   customerName  String     @default("")
   customerPhone String     @default("")
+  customer      Customer?  @relation(fields: [customerId], references: [id])
+  customerId    String?
+  /// Money received against the total; the rest is due.
+  paid          Decimal    @default(0) @db.Decimal(14, 3)
+  due           Decimal    @default(0) @db.Decimal(14, 3)
+  payments      Payment[]
+  returns       SaleReturn[]
   subtotal      Decimal    @db.Decimal(14, 3)
   discount      Decimal    @default(0) @db.Decimal(14, 3)
   taxName       String     @default("")
@@ -200,12 +238,213 @@ model SaleItem {
   position  Int
   name      String
   unitPrice Decimal  @db.Decimal(14, 3)
-  quantity  Int
+  quantity  Decimal  @db.Decimal(14, 3)
   subtotal  Decimal  @db.Decimal(14, 3)
+  /// Cost of one at the time, for profit.
+  unitCost  Decimal  @default(0) @db.Decimal(14, 3)
+  returned  Decimal  @default(0) @db.Decimal(14, 3)
+  discount  Decimal  @default(0) @db.Decimal(14, 3)
   sale      Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
   saleId    String
   product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
   productId String?
 
   @@index([saleId])
+}
+
+model Customer {
+  id         String   @id @default(uuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name       String
+  phone      String   @default("")
+  email      String   @default("")
+  address    String   @default("")
+  notes      String   @default("")
+  createdAt  DateTime @default(now())
+  sales      Sale[]
+  payments   Payment[]
+  held       HeldSale[]
+
+  @@index([businessId, name])
+}
+
+model Supplier {
+  id         String     @id @default(uuid())
+  businessId String
+  business   Business   @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name       String
+  phone      String     @default("")
+  email      String     @default("")
+  address    String     @default("")
+  notes      String     @default("")
+  createdAt  DateTime   @default(now())
+  purchases  Purchase[]
+  payments   Payment[]
+
+  @@unique([businessId, name])
+}
+
+/// "ordered" is a purchase order; receiving it adds the stock and the debt.
+model Purchase {
+  id         String         @id @default(uuid())
+  businessId String
+  business   Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  number     Int
+  supplierId String
+  supplier   Supplier       @relation(fields: [supplierId], references: [id])
+  status     String
+  date       DateTime       @db.Date
+  reference  String         @default("")
+  note       String         @default("")
+  total      Decimal        @db.Decimal(14, 3)
+  paid       Decimal        @default(0) @db.Decimal(14, 3)
+  createdAt  DateTime       @default(now())
+  items      PurchaseItem[]
+  payments   Payment[]
+
+  @@unique([businessId, number])
+}
+
+model PurchaseItem {
+  id         String   @id @default(uuid())
+  purchaseId String
+  purchase   Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product  @relation(fields: [productId], references: [id])
+  name       String
+  quantity   Decimal  @db.Decimal(14, 3)
+  unitCost   Decimal  @db.Decimal(14, 3)
+  returned   Decimal  @default(0) @db.Decimal(14, 3)
+}
+
+/// Every change of stock, with where it came from. Product.stock is their sum.
+model StockMovement {
+  id         String   @id @default(uuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  quantity   Decimal  @db.Decimal(14, 3)
+  /// opening | purchase | sale | void | return | purchase_return | adjustment | damaged | expired
+  type       String
+  refId      String?
+  note       String   @default("")
+  userName   String   @default("")
+  createdAt  DateTime @default(now())
+
+  @@index([businessId, createdAt])
+  @@index([productId])
+}
+
+/// Money that moved: in from customers, out to suppliers and refunds (negative amounts).
+model Payment {
+  id         String    @id @default(uuid())
+  businessId String
+  business   Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  /// sale | due | refund | purchase
+  kind       String
+  amount     Decimal   @db.Decimal(14, 3)
+  method     String
+  isCash     Boolean
+  reference  String    @default("")
+  date       DateTime  @db.Date
+  createdAt  DateTime  @default(now())
+  userId     String
+  saleId     String?
+  sale       Sale?     @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  customerId String?
+  customer   Customer? @relation(fields: [customerId], references: [id])
+  purchaseId String?
+  purchase   Purchase? @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  supplierId String?
+  supplier   Supplier? @relation(fields: [supplierId], references: [id])
+
+  @@index([businessId, date])
+  @@index([businessId, userId, createdAt])
+}
+
+model Expense {
+  id         String    @id @default(uuid())
+  businessId String
+  business   Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  category   String
+  amount     Decimal   @db.Decimal(14, 3)
+  method     String
+  isCash     Boolean
+  note       String    @default("")
+  date       DateTime  @db.Date
+  userId     String
+  userName   String
+  createdAt  DateTime  @default(now())
+  voidedAt   DateTime?
+
+  @@index([businessId, date])
+}
+
+/// A cashier's turn at the drawer.
+model Shift {
+  id           String    @id @default(uuid())
+  businessId   String
+  business     Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  userId       String
+  userName     String
+  openedAt     DateTime  @default(now())
+  openingCash  Decimal   @db.Decimal(14, 3)
+  closedAt     DateTime?
+  expectedCash Decimal?  @db.Decimal(14, 3)
+  countedCash  Decimal?  @db.Decimal(14, 3)
+  note         String    @default("")
+
+  @@index([businessId, userId])
+}
+
+/// A memo put aside (kind "hold") or a quotation (kind "quote"). No stock or money moves.
+model HeldSale {
+  id         String    @id @default(uuid())
+  businessId String
+  business   Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  kind       String
+  label      String    @default("")
+  customerId String?
+  customer   Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  cart       Json
+  total      Decimal   @db.Decimal(14, 3)
+  userName   String
+  createdAt  DateTime  @default(now())
+
+  @@index([businessId, kind])
+}
+
+model SaleReturn {
+  id         String   @id @default(uuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  saleId     String
+  sale       Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  date       DateTime @db.Date
+  items      Json
+  /// Value of the goods taken back.
+  amount     Decimal  @db.Decimal(14, 3)
+  /// Part of it given back as money; the rest reduced the due.
+  refunded   Decimal  @db.Decimal(14, 3)
+  cost       Decimal  @db.Decimal(14, 3)
+  reason     String
+  userName   String
+  createdAt  DateTime @default(now())
+
+  @@index([businessId, date])
+}
+
+/// Sensitive actions: who did what.
+model AuditLog {
+  id         String   @id @default(uuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  userName   String
+  action     String
+  detail     String
+  createdAt  DateTime @default(now())
+
+  @@index([businessId, createdAt])
 }
