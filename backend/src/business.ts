@@ -163,7 +163,7 @@ businessRoutes.post("/payment-methods", need("settings.manage"), async (req, res
   const input = parse(z.object(methodFields).partial().required({ name: true }).strict(), req.body);
   const businessId = sessionOf(req).business.id;
   const position = await nextPosition(prisma.paymentMethod.aggregate({ where: { businessId }, _max: { position: true } }));
-  ok(res, await unique("That method exists already.", () => prisma.paymentMethod.create({ data: { ...input, businessId, position } })), 201);
+  ok(res, await unique("That method exists already.", () => prisma.paymentMethod.create({ data: { ...input, businessId, position }, select: { id: true } })), 201);
 });
 /** The till needs at least one way to be paid. */
 async function keepOneActive(businessId: string, id: string) {

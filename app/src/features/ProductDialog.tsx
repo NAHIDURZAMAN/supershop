@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/Button";
 import { SelectField, TextField } from "@/components/ui/Field";
 import { Modal } from "@/components/ui/Modal";
 import { useBusiness } from "@/lib/business";
+import { useLoad } from "@/lib/hooks";
+import { fullName } from "./calc";
 import { errorMessage } from "@/lib/errors";
 import { parseAmount } from "@/lib/money";
 import { DRAWING_KEYS, ProductIcon } from "./ProductIcon";
@@ -21,6 +23,19 @@ export function ProductDialog({ item, parent, onSaved, onClose }: { item: Produc
   const shown = (n: number | undefined) => (n ? String(n).replace(".", comma ? "," : ".") : "");
   const base = item ?? parent ?? null;
   const [name, setName] = useState(base?.name ?? "");
+  const [wholesale, setWholesale] = useState(shown(base?.wholesalePrice));
+  const [packName, setPackName] = useState(base?.packName ?? "");
+  const [packSize, setPackSize] = useState(shown(base?.packSize));
+  const [serialTracked, setSerial] = useState(base?.serialTracked ?? false);
+  const [warranty, setWarranty] = useState(base?.warrantyMonths ? String(base.warrantyMonths) : "");
+  const [batchTracked, setBatch] = useState(base?.batchTracked ?? false);
+  const [batchNo, setBatchNo] = useState("");
+  const [expiry, setExpiry] = useState("");
+  const [needsPrescription, setRx] = useState(base?.needsPrescription ?? false);
+  const [parts, setParts] = useState(item?.parts.map((p) => ({ productId: p.productId, quantity: String(p.quantity) })) ?? []);
+  const others = useLoad(() => api.products(true), []).data ?? [];
+  const choices = others.filter((p) => !p.bundle && p.id !== item?.id && !others.some((v) => v.parentId === p.id));
+  const bundle = parts.length > 0;
   const [variant, setVariant] = useState(item?.variant ?? "");
   const [price, setPrice] = useState(shown(base?.unitPrice));
   const [cost, setCost] = useState(shown(base?.costPrice));
@@ -64,6 +79,9 @@ export function ProductDialog({ item, parent, onSaved, onClose }: { item: Produc
     if (isVariant && !variant.trim()) return setError(t("Name the variant, such as a size or colour"));
     if (!unitPrice) return setError(t("Enter a price above 0."));
     if (costPrice === null || openingStock === null || min === null) return setError(t("Enter amounts as numbers."));
+    const [wholesalePrice, pack] = [wholesale, packSize].map((v) => parseAmount(v, business.numberLocale));
+    const contents = parts.map((p) => ({ productId: p.productId, quantity: parseAmount(p.quantity, business.numberLocale) ?? 0 }));
+    if (wholesalePrice === null || pack === null || contents.some((p) => p.quantity <= 0)) return setError(t("Enter amounts as numbers."));
     setSaving(true);
     setError(null);
     try {
@@ -71,8 +89,9 @@ export function ProductDialog({ item, parent, onSaved, onClose }: { item: Produc
         name: name.trim(), searchText: searchText.trim(), categoryId: categoryId || null, unit, unitPrice, attributes, icon, active,
         sku: sku.trim(), barcode: barcode.trim() || null, costPrice, weighed, trackStock, minStock: min,
         parentId: parent?.id ?? item?.parentId ?? null, variant: variant.trim(),
+        wholesalePrice, packName: packName.trim(), packSize: pack, serialTracked, warrantyMonths: Math.min(Math.round(Number(warranty) || 0), 240), batchTracked, needsPrescription, parts: contents,
       };
-      const saved = stored.current ? await api.updateProduct(stored.current.id, input) : await api.createProduct({ ...input, openingStock });
+      const saved = stored.current ? await api.updateProduct(stored.current.id, input) : await api.createProduct({ ...input, openingStock, batchNo: batchNo.trim(), expiry: expiry || undefined });
       stored.current = saved;
       if (file) await api.uploadImage(saved.id, file);
       else if (!imageUrl && saved.imageUrl) await api.removeImage(saved.id);
@@ -141,15 +160,46 @@ export function ProductDialog({ item, parent, onSaved, onClose }: { item: Produc
             <Button variant="secondary" onClick={() => setBarcode(`2${Date.now().toString().slice(-11)}`)}>{t("Generate")}</Button>
           </div>
         </div>
-        <div className="flex flex-wrap gap-x-6 gap-y-2">
-          {check(t("Sold by weight or measure (allows 1.5)"), weighed, setWeighed)}
-          {has("inventory") && check(t("Count stock"), trackStock, setTrackStock)}
+        <div className="grid gap-4 sm:grid-cols-4">
+          <TextField label={`${t("Wholesale price")} (${business.currencySymbol})`} {...amountProps} value={wholesale} onChange={(e) => setWholesale(e.target.value)} />
+          <TextField label={t("Pack name (Box, Carton…)")} maxLength={20} value={packName} onChange={(e) => setPackName(e.target.value)} />
+          <TextField label={t("Pieces in a pack")} {...amountProps} value={packSize} onChange={(e) => setPackSize(e.target.value)} />
+          {has("serials") && <TextField label={t("Warranty (months)")} inputMode="numeric" value={warranty} onChange={(e) => setWarranty(e.target.value)} />}
         </div>
-        {has("inventory") && trackStock && (
+        <div className="flex flex-wrap gap-x-6 gap-y-2">
+          {has("serials") && check(t("Ask for a serial number when sold"), serialTracked, setSerial)}
+          {has("batches") && !bundle && check(t("Has batch numbers or expiry dates"), batchTracked, setBatch)}
+          {has("prescriptions") && check(t("Needs a prescription"), needsPrescription, setRx)}
+          {check(t("Sold by weight or measure (allows 1.5)"), weighed, setWeighed)}
+          {has("inventory") && !bundle && check(t("Count stock"), trackStock, setTrackStock)}
+        </div>
+        {has("batches") && batchTracked && !item && (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <TextField label={t("Batch number")} maxLength={40} value={batchNo} onChange={(e) => setBatchNo(e.target.value)} />
+            <TextField label={t("Expiry date")} type="date" value={expiry} onChange={(e) => setExpiry(e.target.value)} />
+          </div>
+        )}
+        {has("inventory") && !bundle && (trackStock || batchTracked) && (
           <div className="grid gap-4 sm:grid-cols-2">
             {!item && <TextField label={t("Stock on hand now")} {...amountProps} value={opening} onChange={(e) => setOpening(e.target.value)} />}
             <TextField label={t("Warn when stock is down to")} {...amountProps} value={minStock} onChange={(e) => setMinStock(e.target.value)} />
           </div>
+        )}
+        {!isVariant && (
+          <fieldset className="space-y-2 rounded-xl border border-gray-200 p-3">
+            <legend className="px-1 text-sm font-medium text-gray-700">{t("Bundle: made of other products (optional)")}</legend>
+            {parts.map((part, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 truncate text-sm">{choices.find((c) => c.id === part.productId) ? fullName(choices.find((c) => c.id === part.productId)!, others) : "…"}</span>
+                <input className="control !w-24 text-right" inputMode="decimal" aria-label={t("Quantity")} value={part.quantity} onChange={(e) => setParts((l) => l.map((x, j) => (j === i ? { ...x, quantity: e.target.value } : x)))} />
+                <Button variant="ghost" className="!py-1" onClick={() => setParts((l) => l.filter((_, j) => j !== i))}>{t("Remove")}</Button>
+              </div>
+            ))}
+            <select className="control" aria-label={t("Add to bundle")} value="" onChange={(e) => e.target.value && setParts((l) => [...l, { productId: e.target.value, quantity: "1" }])}>
+              <option value="">+ {t("Add to bundle")}</option>
+              {choices.filter((c) => !parts.some((p) => p.productId === c.id)).map((c) => <option key={c.id} value={c.id}>{fullName(c, others)}</option>)}
+            </select>
+          </fieldset>
         )}
         {business.attributes.length > 0 && <div className="grid gap-4 sm:grid-cols-2">{business.attributes.map(field)}</div>}
         <TextField label={t("Extra search words (optional)")} maxLength={200} value={searchText} onChange={(e) => setSearchText(e.target.value)} />

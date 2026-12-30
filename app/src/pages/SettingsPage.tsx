@@ -1,9 +1,10 @@
 import { Download } from "lucide-react";
-import { Badge, Section, Table } from "@/components/ui/kit";
+import { Badge, FormDialog, Section, Table } from "@/components/ui/kit";
+import { TextField } from "@/components/ui/Field";
 import { download } from "@/lib/csv";
 import { useLoad } from "@/lib/hooks";
 import { useState, type FormEvent } from "react";
-import { api, type Profile, type User } from "@/api";
+import { api, type Branch, type Profile, type User } from "@/api";
 import { Button } from "@/components/ui/Button";
 import { useToasts, type ToastTone } from "@/components/ui/Toast";
 import { useBusiness } from "@/lib/business";
@@ -59,6 +60,42 @@ function DataTab({ run }: { run: Run }) {
   );
 }
 
+function BranchesCard({ run }: { run: Run }) {
+  const { business, reload, t } = useBusiness();
+  const [editing, setEditing] = useState<{ branch: Branch | null } | null>(null);
+  return (
+    <Section title={t("Branches")} actions={<Button onClick={() => setEditing({ branch: null })}>{t("Add branch")}</Button>}>
+      <Table
+        rows={business.branches}
+        empty={t("Nothing yet.")}
+        columns={[
+          { head: t("Name"), cell: (b) => <b className="text-gray-900">{b.name}</b> },
+          { head: t("Address"), cell: (b) => [b.address, b.phone].filter(Boolean).join(" · ") || "—" },
+          { head: t("Status"), cell: (b) => <Badge tone={b.active ? "green" : "gray"}>{b.active ? t("Active") : t("Inactive")}</Badge> },
+          { head: "", num: true, cell: (b) => <Button variant="secondary" className="!py-1" onClick={() => setEditing({ branch: b })}>{t("Edit")}</Button> },
+        ]}
+      />
+      {editing && (
+        <FormDialog
+          title={editing.branch ? editing.branch.name : t("Add branch")}
+          fields={[
+            { name: "name", label: t("Name"), required: true },
+            { name: "phone", label: t("Phone") },
+            { name: "address", label: t("Address"), wide: true },
+            { name: "active", label: t("Status"), type: "select", options: [{ value: "yes", label: t("Active") }, { value: "no", label: t("Inactive") }] },
+          ]}
+          initial={editing.branch ? { ...editing.branch, active: editing.branch.active ? "yes" : "no" } : {}}
+          onClose={() => setEditing(null)}
+          onSubmit={async (v) => {
+            await api.saveBranch(editing.branch?.id ?? null, { name: v.name, phone: v.phone, address: v.address, active: v.active === "yes" });
+            await run(reload);
+          }}
+        />
+      )}
+    </Section>
+  );
+}
+
 /** The part of the business profile a tab edits, with its own Save button. */
 function ProfileForm({ keys, run, children }: { keys: (keyof Profile)[]; run: Run; children: (value: Profile, patch: (p: Partial<Profile>) => void) => React.ReactNode }) {
   const { business, reload, t } = useBusiness();
@@ -81,7 +118,8 @@ export function SettingsPage({ me }: { me: User }) {
   const { business, reload, t } = useBusiness();
   const { toasts, push } = useToasts();
   const tabs = TABS.filter((x) => me.permissions.includes(x.needs));
-  const [tab, setTab] = useState<string>(tabs[0].id);
+  const asked = new URLSearchParams(window.location.search).get("tab");
+  const [tab, setTab] = useState<string>(tabs.find((x) => x.id === asked)?.id ?? tabs[0].id);
   const run: Run = async (action, done = t("Saved")) => {
     try {
       await action();
@@ -144,7 +182,7 @@ export function SettingsPage({ me }: { me: User }) {
         </ProfileForm>
       )}
       {tab === "modules" && (
-        <ProfileForm run={run} keys={["modules", "allowNegativeStock"]}>
+        <ProfileForm run={run} keys={["modules", "allowNegativeStock", "loyaltyEarn", "loyaltyValue", "tables"]}>
           {(value, patch) => (
             <>
               <ModuleChoices value={value.modules} onChange={(modules) => patch({ modules })} t={t} />
@@ -152,10 +190,20 @@ export function SettingsPage({ me }: { me: User }) {
                 <input type="checkbox" className="h-4 w-4 accent-brand-600" checked={value.allowNegativeStock} onChange={(e) => patch({ allowNegativeStock: e.target.checked })} />
                 {t("Allow selling when the counted stock has run out")}
               </label>
+              {value.modules.includes("loyalty") && (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <TextField label={t("Points earned per 100 spent")} type="number" min={0} step="any" value={value.loyaltyEarn} onChange={(e) => patch({ loyaltyEarn: Number(e.target.value) })} />
+                  <TextField label={t("Money one point is worth")} type="number" min={0} step="any" value={value.loyaltyValue} onChange={(e) => patch({ loyaltyValue: Number(e.target.value) })} />
+                </div>
+              )}
+              {value.modules.includes("restaurant") && (
+                <TextField label={t("Tables, separated by commas")} defaultValue={value.tables.join(", ")} onChange={(e) => patch({ tables: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) })} />
+              )}
             </>
           )}
         </ProfileForm>
       )}
+      {tab === "modules" && business.modules.includes("branches") && <BranchesCard run={run} />}
       {tab === "fields" && <FieldsTab run={run} />}
       {tab === "payments" && (
         <>

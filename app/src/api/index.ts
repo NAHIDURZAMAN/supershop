@@ -4,9 +4,19 @@ export class ApiError extends Error {
   }
 }
 
+/** The branch this computer is working in; the server checks it. */
+export const chosenBranch = () => {
+  try {
+    return localStorage.getItem("branch") ?? "";
+  } catch {
+    return "";
+  }
+};
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const json = typeof init.body === "string";
-  const res = await fetch(`/api${path}`, { ...init, headers: json ? { "Content-Type": "application/json" } : undefined });
+  const branch = chosenBranch();
+  const res = await fetch(`/api${path}`, { ...init, headers: { ...(json && { "Content-Type": "application/json" }), ...(branch && { "x-branch": branch }) } });
   const body = await res.json().catch(() => null);
   if (!res.ok) {
     // The session ran out: back to the sign-in screen.
@@ -28,7 +38,9 @@ export const PERMISSIONS = [
   "reports.view", "settings.manage", "users.manage",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
-export type Module = "discounts" | "tax" | "customers" | "inventory" | "purchases" | "expenses" | "quotes" | "shifts";
+export type Module =
+  | "discounts" | "tax" | "customers" | "inventory" | "purchases" | "expenses" | "quotes" | "shifts"
+  | "loyalty" | "batches" | "serials" | "prescriptions" | "restaurant" | "branches";
 
 export interface User {
   id: string;
@@ -39,6 +51,7 @@ export interface User {
   isOwner: boolean;
   permissions: Permission[];
   active: boolean;
+  branchId: string | null;
 }
 export interface Role {
   id: string;
@@ -81,6 +94,32 @@ export interface Profile {
   receiptShowCashier: boolean;
   brandColor: string;
   allowNegativeStock: boolean;
+  loyaltyEarn: number;
+  loyaltyValue: number;
+  tables: string[];
+}
+export interface Branch {
+  id: string;
+  name: string;
+  address: string;
+  phone: string;
+  active: boolean;
+}
+export interface Batch {
+  id: string;
+  productId: string;
+  product: string;
+  batchNo: string;
+  expiry: string | null;
+  quantity: number;
+}
+export interface Ticket {
+  id: string;
+  tableName: string;
+  items: { name: string; quantity: number }[];
+  status: "new" | "ready" | "served";
+  userName: string;
+  createdAt: string;
 }
 export interface Category {
   id: string;
@@ -98,6 +137,11 @@ export interface PaymentMethod {
   name: string;
   isCash: boolean;
   active: boolean;
+  accountNo: string;
+  accountName: string;
+  instructions: string;
+  qrUrl: string | null;
+  showOnReceipt: boolean;
 }
 export interface Business extends Profile {
   id: string;
@@ -105,6 +149,7 @@ export interface Business extends Profile {
   categories: Category[];
   attributes: ProductField[];
   paymentMethods: PaymentMethod[];
+  branches: Branch[];
   hasSales: boolean;
 }
 
@@ -149,12 +194,25 @@ export interface Product {
   minStock: number;
   parentId: string | null;
   variant: string;
+  wholesalePrice: number;
+  packName: string;
+  packSize: number;
+  serialTracked: boolean;
+  warrantyMonths: number;
+  batchTracked: boolean;
+  bundle: boolean;
+  needsPrescription: boolean;
+  parts: { productId: string; quantity: number }[];
 }
-export type ProductInput = Omit<Product, "id" | "imageUrl" | "stock"> & { openingStock?: number };
+export type ProductInput = Omit<Product, "id" | "imageUrl" | "stock" | "bundle"> & { openingStock?: number; batchNo?: string; expiry?: string };
 
 export interface NewSale {
   clientKey: string;
-  items: { id: string; quantity: number; price?: number; discount: number }[];
+  items: { id: string; quantity: number; price?: number; discount: number; serials?: string[] }[];
+  tableName?: string;
+  prescription?: string;
+  usePoints?: number;
+  soldAt?: string;
   total: number;
   discount: number;
   payments: { methodId: string; amount: number; reference?: string }[];
@@ -176,6 +234,10 @@ export interface Sale {
   taxName: string;
   taxRate: number;
   taxInclusive: boolean;
+  tableName: string;
+  prescription: string;
+  pointsEarned: number;
+  pointsUsed: number;
   tax: number;
   total: number;
   method: string;
@@ -186,13 +248,14 @@ export interface Sale {
   cashier: string;
   voidedAt: string | null;
   voidReason: string | null;
-  items: { id: string; name: string; unitPrice: number; quantity: number; discount: number; subtotal: number; returned: number }[];
+  items: { id: string; name: string; unitPrice: number; quantity: number; discount: number; subtotal: number; returned: number; serials: string[]; warrantyUntil: string | null }[];
   payments: { kind: string; method: string; amount: number; reference: string; createdAt: string }[];
   returns: { amount: number; refunded: number; reason: string; userName: string; createdAt: string }[];
 }
 export interface Held {
   id: string;
   kind: "hold" | "quote";
+  tableName: string;
   label: string;
   customerId: string | null;
   customerName: string;
@@ -209,6 +272,9 @@ export interface Contact {
   notes: string;
 }
 export interface Customer extends Contact {
+  wholesale: boolean;
+  discountPercent: number;
+  points: number;
   id: string;
   purchases: number;
   due: number;
@@ -230,7 +296,7 @@ export interface Purchase {
   note: string;
   total: number;
   paid: number;
-  items: { id: string; productId: string; name: string; quantity: number; unitCost: number; returned: number }[];
+  items: { id: string; productId: string; name: string; quantity: number; unitCost: number; returned: number; batchNo: string; expiry: string | null }[];
 }
 export interface Movement {
   id: string;
@@ -280,6 +346,7 @@ export interface Dashboard {
   top: { name: string; quantity: number; sales: number }[];
   methods: { name: string; amount: number }[];
   lowStock: { name: string; stock: number }[];
+  expiring: { name: string; batchNo: string; expiry: string; quantity: number }[];
   slow: string[];
   products: number;
   customers: number;
@@ -312,8 +379,16 @@ export const api = {
   removeCategory: (id: string) => request(`/business/categories/${id}`, send("DELETE")),
   addField: (field: { label: string; type: FieldType; options: string[] }) => request("/business/attributes", send("POST", field)),
   removeField: (id: string) => request(`/business/attributes/${id}`, send("DELETE")),
-  addMethod: (method: { name: string; isCash: boolean }) => request("/business/payment-methods", send("POST", method)),
+  addMethod: (method: Partial<Omit<PaymentMethod, "id">> & { name: string }) => request("/business/payment-methods", send("POST", method)),
   updateMethod: (id: string, patch: Partial<Omit<PaymentMethod, "id">>) => request(`/business/payment-methods/${id}`, send("PATCH", patch)),
+  uploadQr: (id: string, file: File) => request(`/business/payment-methods/${id}/qr`, form(file)),
+  removeQr: (id: string) => request(`/business/payment-methods/${id}/qr`, send("DELETE")),
+  saveBranch: (id: string | null, b: Omit<Branch, "id">) => request(`/business/branches${id ? `/${id}` : ""}`, send(id ? "PATCH" : "POST", b)),
+  batches: () => request<Batch[]>("/inventory/batches"),
+  transfer: (body: { productId: string; toBranchId: string; quantity: number }) => request("/inventory/transfer", send("POST", body)),
+  kitchen: () => request<Ticket[]>("/kitchen"),
+  sendToKitchen: (tableName: string, items: Ticket["items"]) => request("/kitchen", send("POST", { tableName, items })),
+  ticketStatus: (id: string, status: Ticket["status"]) => request(`/kitchen/${id}/status`, send("POST", { status })),
   removeMethod: (id: string) => request(`/business/payment-methods/${id}`, send("DELETE")),
 
   products: (manage = false) => request<Product[]>(`/products${manage ? "?manage=true" : ""}`),
@@ -331,25 +406,25 @@ export const api = {
   returnSale: (id: string, body: { items: { itemId: string; quantity: number }[]; methodId: string; reason: string; restock: boolean }) => request<Sale>(`/sales/${id}/return`, send("POST", body)),
 
   held: () => request<Held[]>("/held"),
-  hold: (body: Pick<Held, "kind" | "label" | "customerId" | "total" | "cart">) => request<Held>("/held", send("POST", body)),
+  hold: (body: Pick<Held, "kind" | "label" | "customerId" | "tableName" | "total" | "cart">) => request<Held>("/held", send("POST", body)),
   removeHeld: (id: string) => request(`/held/${id}`, send("DELETE")),
 
   customers: () => request<Customer[]>("/customers"),
-  saveCustomer: (id: string | null, c: Partial<Contact>) => request<Customer>(`/customers${id ? `/${id}` : ""}`, send(id ? "PATCH" : "POST", c)),
+  saveCustomer: (id: string | null, c: Partial<Contact> & { wholesale?: boolean; discountPercent?: number }) => request<Customer>(`/customers${id ? `/${id}` : ""}`, send(id ? "PATCH" : "POST", c)),
   customer: (id: string) => request<{ sales: { id: string; memoNo: number; date: string; total: number; due: number; voided: boolean }[]; payments: { date: string; kind: string; method: string; amount: number }[] }>(`/customers/${id}`),
   payCustomer: (id: string, body: { methodId: string; amount: number }) => request(`/customers/${id}/pay`, send("POST", body)),
 
   suppliers: () => request<Supplier[]>("/suppliers"),
   saveSupplier: (id: string | null, c: Partial<Contact>) => request(`/suppliers${id ? `/${id}` : ""}`, send(id ? "PATCH" : "POST", c)),
   purchases: () => request<Purchase[]>("/purchases"),
-  createPurchase: (body: { supplierId: string; date: string; reference: string; status: string; items: { productId: string; quantity: number; unitCost: number }[]; paid: number; methodId?: string }) => request<Purchase>("/purchases", send("POST", body)),
+  createPurchase: (body: { supplierId: string; date: string; reference: string; status: string; items: { productId: string; quantity: number; unitCost: number; batchNo?: string; expiry?: string | null }[]; paid: number; methodId?: string }) => request<Purchase>("/purchases", send("POST", body)),
   receivePurchase: (id: string) => request<Purchase>(`/purchases/${id}/receive`, send("POST")),
   payPurchase: (id: string, body: { amount: number; methodId: string }) => request<Purchase>(`/purchases/${id}/pay`, send("POST", body)),
   returnPurchase: (id: string, items: { itemId: string; quantity: number }[]) => request<Purchase>(`/purchases/${id}/return`, send("POST", { items })),
   cancelPurchase: (id: string) => request(`/purchases/${id}`, send("DELETE")),
 
   movements: () => request<Movement[]>("/inventory/movements"),
-  adjustStock: (body: { productId: string; action: string; quantity: number; note: string }) => request("/inventory/adjust", send("POST", body)),
+  adjustStock: (body: { productId: string; action: string; quantity: number; note: string; batchNo?: string; expiry?: string | null }) => request("/inventory/adjust", send("POST", body)),
 
   expenses: (from: string, to: string) => request<{ expenses: Expense[]; categories: string[] }>(`/expenses?${new URLSearchParams({ ...(from && { from }), ...(to && { to }) })}`),
   addExpense: (body: { category: string; amount: number; methodId: string; note: string; date?: string }) => request("/expenses", send("POST", body)),
@@ -368,7 +443,7 @@ export const api = {
 
   users: () => request<User[]>("/users"),
   createUser: (input: { username: string; name: string; password: string; roleId: string }) => request<User>("/users", send("POST", input)),
-  updateUser: (id: string, patch: { name?: string; roleId?: string; active?: boolean; password?: string }) => request<User>(`/users/${id}`, send("PATCH", patch)),
+  updateUser: (id: string, patch: { name?: string; roleId?: string; active?: boolean; password?: string } & { branchId?: string | null }) => request<User>(`/users/${id}`, send("PATCH", patch)),
   roles: () => request<Role[]>("/roles"),
   createRole: (role: { name: string; permissions: Permission[] }) => request("/roles", send("POST", role)),
   updateRole: (id: string, patch: { name?: string; permissions?: Permission[] }) => request(`/roles/${id}`, send("PATCH", patch)),

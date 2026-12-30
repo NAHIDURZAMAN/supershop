@@ -36,7 +36,7 @@ function useList<T>(read: () => Promise<T[]>) {
 }
 
 export function UsersTab({ me, run }: { me: User; run: Run }) {
-  const { t } = useBusiness();
+  const { t, business, has } = useBusiness();
   const users = useList(api.users);
   const roles = useList(api.roles);
   const [form, setForm] = useState({ name: "", username: "", password: "", roleId: "" });
@@ -67,6 +67,12 @@ export function UsersTab({ me, run }: { me: User; run: Run }) {
                   <select aria-label={`${t("Role")} ${u.username}`} value={u.roleId} onChange={(e) => void change(() => api.updateUser(u.id, { roleId: e.target.value }))} className="rounded-md border border-gray-300 bg-surface px-2 py-1 text-sm">
                     {open.map((r) => <option key={r.id} value={r.id}>{t(r.name)}</option>)}
                   </select>
+                  {has("branches") && (
+                    <select aria-label={`${t("Branch")} ${u.username}`} value={u.branchId ?? ""} onChange={(e) => void change(() => api.updateUser(u.id, { branchId: e.target.value || null }))} className="rounded-md border border-gray-300 bg-surface px-2 py-1 text-sm">
+                      <option value="">{t("All branches")}</option>
+                      {business.branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                    </select>
+                  )}
                   <input type="password" autoComplete="new-password" aria-label={`${t("New password")} ${u.username}`} placeholder={t("New password")} value={passwords[u.id] ?? ""} onChange={(e) => setPasswords({ ...passwords, [u.id]: e.target.value })} className="w-36 rounded-md border border-gray-300 bg-surface px-2 py-1 text-sm" />
                   <Button variant="secondary" className="py-1" disabled={!passwords[u.id]} onClick={async () => { if (await change(() => api.updateUser(u.id, { password: passwords[u.id] }))) setPasswords({ ...passwords, [u.id]: "" }); }}>
                     {t("Set")}

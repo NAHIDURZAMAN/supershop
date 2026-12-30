@@ -12,7 +12,7 @@ export const DEFAULT_PROFILE: Profile = {
   name: "", type: "general", description: "", address: "", city: "", country: "Bangladesh", postalCode: "", phone: "", email: "", website: "",
   registrationNo: "", taxId: "", openingHours: "", currency: "BDT", currencySymbol: "৳", decimals: 2, language: "en", numberLocale: "en-IN",
   timeZone: "Asia/Dhaka", dateFormat: "dd MMM yyyy", hour12: true, units: ["piece"], modules: ["discounts", "customers", "inventory", "purchases", "expenses", "quotes", "shifts"], taxName: "VAT", taxRate: 0,
-  taxInclusive: false, brandColor: "#4f46e5", allowNegativeStock: true, receiptTitle: "CASH MEMO", receiptFooter: "Thank you. Please come again.", receiptWidth: 80, receiptShowCashier: true,
+  taxInclusive: false, brandColor: "#4f46e5", allowNegativeStock: true, loyaltyEarn: 1, loyaltyValue: 1, tables: [], receiptTitle: "CASH MEMO", receiptFooter: "Thank you. Please come again.", receiptWidth: 80, receiptShowCashier: true,
 };
 
 const STEPS = ["Business", "Region", "Catalogue", "Modules", "Payments & receipt", "Owner account"];

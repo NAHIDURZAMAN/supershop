@@ -75,6 +75,16 @@ export function DashboardPage() {
             </ul>
           </Section>
         )}
+        {has("batches") && (
+          <Section title={t("Expiring within 30 days")}>
+            <ul className="divide-y divide-gray-100 text-sm">
+              {data.expiring.map((b, i) => (
+                <li key={i} className="flex justify-between gap-3 px-4 py-2.5">{b.name} {b.batchNo && `(${b.batchNo})`} × {number(b.quantity)}<Badge tone="red">{date(b.expiry)}</Badge></li>
+              ))}
+              {!data.expiring.length && <li className="px-4 py-10 text-center text-gray-500">{t("Nothing yet.")}</li>}
+            </ul>
+          </Section>
+        )}
         <Section title={t("Not sold in 30 days")}>
           <ul className="divide-y divide-gray-100 text-sm">
             {data.slow.map((name) => <li key={name} className="truncate px-4 py-2.5">{name}</li>)}

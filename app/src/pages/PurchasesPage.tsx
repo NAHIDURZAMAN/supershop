@@ -88,7 +88,7 @@ export function PurchasesPage() {
 }
 
 function NewPurchase({ suppliers, onClose, onDone }: { suppliers: Supplier[]; onClose: () => void; onDone: () => Promise<unknown> }) {
-  const { business, t, money } = useBusiness();
+  const { business, t, money, has } = useBusiness();
   const amount = useAmount();
   const products = useLoad(() => api.products(true), []);
   const all = products.data ?? [];
@@ -96,7 +96,7 @@ function NewPurchase({ suppliers, onClose, onDone }: { suppliers: Supplier[]; on
   const [supplierId, setSupplierId] = useState(suppliers[0]?.id ?? "");
   const [day, setDay] = useState(new Intl.DateTimeFormat("en-CA", { timeZone: business.timeZone }).format(new Date()));
   const [reference, setReference] = useState("");
-  const [items, setItems] = useState<{ productId: string; quantity: string; unitCost: string }[]>([]);
+  const [items, setItems] = useState<{ productId: string; quantity: string; unitCost: string; inPacks?: boolean; batchNo?: string; expiry?: string }[]>([]);
   const [paid, setPaid] = useState("");
   const methods = business.paymentMethods.filter((m) => m.active);
   const [methodId, setMethodId] = useState(methods[0]?.id ?? "");
@@ -111,7 +111,11 @@ function NewPurchase({ suppliers, onClose, onDone }: { suppliers: Supplier[]; on
     setBusy(true);
     try {
       const value = amount(paid);
-      await api.createPurchase({ supplierId, date: day, reference, status, items: items.map((i) => ({ productId: i.productId, quantity: amount(i.quantity), unitCost: amount(i.unitCost) })), paid: value, ...(value > 0 && { methodId }) });
+      await api.createPurchase({ supplierId, date: day, reference, status, items: items.map((i) => {
+        // Stock is counted in pieces: packs are turned into pieces and a cost per piece.
+        const size = i.inPacks ? sellable.find((p) => p.id === i.productId)!.packSize : 1;
+        return { productId: i.productId, quantity: Math.round(amount(i.quantity) * size * 1000) / 1000, unitCost: Math.round((amount(i.unitCost) / size) * 1000) / 1000, batchNo: i.batchNo ?? "", expiry: i.expiry || null };
+      }), paid: value, ...(value > 0 && { methodId }) });
       await onDone();
       onClose();
     } catch (err) {
@@ -152,6 +156,18 @@ function NewPurchase({ suppliers, onClose, onDone }: { suppliers: Supplier[]; on
           return (
             <div key={item.productId} className="flex flex-wrap items-center gap-2">
               <span className="min-w-[10rem] flex-1 text-sm font-medium text-gray-900">{fullName(p, all)}</span>
+              {p.packSize > 1 && (
+                <select className="control !w-auto" aria-label={t("Unit")} value={item.inPacks ? "pack" : "piece"} onChange={(e) => set(i, { inPacks: e.target.value === "pack", unitCost: "" })}>
+                  <option value="piece">{p.unit ? t(p.unit) : t("Piece")}</option>
+                  <option value="pack">{p.packName || t("Pack")} ({p.packSize})</option>
+                </select>
+              )}
+              {has("batches") && p.batchTracked && (
+                <>
+                  <input className="control !w-28" placeholder={t("Batch number")} aria-label={t("Batch number")} value={item.batchNo ?? ""} onChange={(e) => set(i, { batchNo: e.target.value })} />
+                  <input className="control !w-40" type="date" aria-label={t("Expiry date")} value={item.expiry ?? ""} onChange={(e) => set(i, { expiry: e.target.value })} />
+                </>
+              )}
               <input className="control !w-24 text-right" inputMode="decimal" aria-label={`${t("Quantity")} ${p.name}`} placeholder={t("Qty")} value={item.quantity} onChange={(e) => set(i, { quantity: e.target.value })} />
               <span className="text-gray-400">×</span>
               <input className="control !w-28 text-right" inputMode="decimal" aria-label={`${t("Cost price")} ${p.name}`} placeholder={t("Cost price")} value={item.unitCost} onChange={(e) => set(i, { unitCost: e.target.value })} />

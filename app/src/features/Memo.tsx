@@ -13,14 +13,15 @@ export interface Doc {
   number: string;
   when: string;
   meta: [string, string][];
-  items: { name: string; quantity: number; unitPrice: number; discount: number; subtotal: number }[];
+  items: { name: string; quantity: number; unitPrice: number; discount: number; subtotal: number; serials?: string[]; warrantyUntil?: string | null }[];
   /** Label, value, and whether it stands out. */
   totals: [string, string, boolean?][];
 }
 
 /** A memo or quotation as printed, always black on white: a 58 or 80 mm roll, or A4. */
 export function Paper({ doc }: { doc: Doc }) {
-  const { business: b, t, money, number } = useBusiness();
+  const { business: b, t, money, number, date } = useBusiness();
+  const payTo = b.paymentMethods.filter((m) => m.active && m.showOnReceipt && m.accountNo);
   const a4 = b.receiptWidth === 210;
   const row = (label: string, value: string, strong = false) => (
     <div key={label} className={`flex justify-between gap-3 ${strong ? "text-[1.25em] font-bold" : ""}`}>
@@ -60,6 +61,8 @@ export function Paper({ doc }: { doc: Doc }) {
                   @ {money(item.unitPrice)}
                   {item.discount > 0 && ` · ${t("Discount")} ${money(item.discount)}`}
                 </span>
+                {!!item.serials?.length && <span className="block text-[0.9em]">{t("Serial")}: {item.serials.join(", ")}</span>}
+                {item.warrantyUntil && <span className="block text-[0.9em]">{t("Warranty until")} {date(item.warrantyUntil)}</span>}
               </td>
               <td className="py-0.5 text-right tabular-nums">{number(item.quantity)}</td>
               <td className="py-0.5 pl-2 text-right tabular-nums">{money(item.subtotal)}</td>
@@ -68,6 +71,11 @@ export function Paper({ doc }: { doc: Doc }) {
         </tbody>
       </table>
       <div className="mt-1 space-y-0.5">{doc.totals.map(([label, value, strong]) => row(label, value, strong))}</div>
+      {payTo.length > 0 && (
+        <div className="mt-2 border-t border-dashed border-[#000] pt-1 text-center">
+          {payTo.map((m) => <p key={m.id}>{t(m.name)}: <b>{m.accountNo}</b></p>)}
+        </div>
+      )}
       {b.receiptFooter && <p className="mt-2 border-t border-dashed border-[#000] pt-1 text-center">{b.receiptFooter}</p>}
     </div>
   );
@@ -78,6 +86,8 @@ export function useSaleDoc(sale: Sale): Doc {
   const meta: [string, string][] = [];
   if (b.receiptShowCashier) meta.push([t("Cashier"), sale.cashier]);
   if (sale.customerName || sale.customerPhone) meta.push([t("Customer"), [sale.customerName, sale.customerPhone].filter(Boolean).join(", ")]);
+  if (sale.tableName) meta.push([t("Table"), sale.tableName]);
+  if (sale.prescription) meta.push([t("Prescription"), sale.prescription]);
   const totals: Doc["totals"] = [];
   if (sale.discount > 0 || sale.tax > 0) totals.push([t("Subtotal"), money(sale.subtotal)]);
   if (sale.discount > 0) totals.push([t("Discount"), money(-sale.discount)]);
@@ -89,6 +99,8 @@ export function useSaleDoc(sale: Sale): Doc {
   if (sale.due > 0) totals.push([t("Due"), money(sale.due), true]);
   const returned = sale.returns.reduce((s, r) => s + r.amount, 0);
   if (returned > 0) totals.push([t("Returned"), money(-returned)]);
+  if (sale.pointsEarned) totals.push([t("Points earned"), String(sale.pointsEarned)]);
+  if (sale.pointsUsed) totals.push([t("Points used"), String(sale.pointsUsed)]);
   return { title: `${b.receiptTitle}${sale.voidedAt ? ` — ${t("VOID")}` : ""}`, number: `${t("Memo")} #${sale.memoNo}`, when: date(sale.createdAt, true), meta, items: sale.items, totals };
 }
 

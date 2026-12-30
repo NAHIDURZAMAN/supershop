@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Download, SlidersHorizontal } from "lucide-react";
-import { api, type Product } from "@/api";
+import { api, chosenBranch, type Product } from "@/api";
 import { Button } from "@/components/ui/Button";
 import { Badge, FormDialog, SearchBox, Section, Stat, Table, Tabs, Toolbar } from "@/components/ui/kit";
 import { fullName, matchesSearch } from "@/features/calc";
@@ -10,9 +10,14 @@ import { downloadCsv } from "@/lib/csv";
 import { useLoad } from "@/lib/hooks";
 
 export function InventoryPage() {
-  const { t, money, number, date } = useBusiness();
+  const { business, t, money, number, date, has } = useBusiness();
+  const batches = useLoad(() => api.batches(), []);
+  const [moving, setMoving] = useState<Product | null>(null);
+  const here = chosenBranch();
+  const branches = business.branches.filter((b) => b.active);
+  const current = branches.find((b) => b.id === here)?.id ?? branches[0]?.id;
   const amount = useAmount();
-  const [tab, setTab] = useState<"stock" | "low" | "moves">("stock");
+  const [tab, setTab] = useState<"stock" | "low" | "moves" | "lots">("stock");
   const products = useLoad(() => api.products(true), []);
   const moves = useLoad(() => api.movements(), []);
   const [query, setQuery] = useState("");
@@ -34,15 +39,26 @@ export function InventoryPage() {
         <Stat label={t("Out of stock")} value={number(tracked.filter((p) => p.stock <= 0).length)} />
       </div>
       <Toolbar>
-        <Tabs value={tab} onChange={setTab} tabs={[{ id: "stock", label: t("All stock") }, { id: "low", label: t("Low stock") }, { id: "moves", label: t("Stock history") }]} />
+        <Tabs value={tab} onChange={setTab} tabs={[{ id: "stock", label: t("All stock") }, { id: "low", label: t("Low stock") }, { id: "moves", label: t("Stock history") }, ...(has("batches") ? [{ id: "lots" as const, label: t("Batches & expiry") }] : [])]} />
         <span className="ml-auto" />
-        {tab !== "moves" && <SearchBox value={query} onChange={setQuery} placeholder={t("Name, SKU or barcode")} />}
+        {(tab === "stock" || tab === "low") && <SearchBox value={query} onChange={setQuery} placeholder={t("Name, SKU or barcode")} />}
         <Button variant="secondary" onClick={() => downloadCsv("stock.csv", [["Product", "Stock", "Minimum", "Cost", "Value"], ...tracked.map((p) => [p.full, p.stock, p.minStock, p.costPrice, p.stock * p.costPrice])])}>
           <Download className="h-4 w-4" /> {t("Export")}
         </Button>
       </Toolbar>
       <Section>
-        {tab === "moves" ? (
+        {tab === "lots" ? (
+          <Table
+            rows={batches.data ?? []}
+            empty={t("Nothing yet.")}
+            columns={[
+              { head: t("Product"), cell: (b) => <b className="text-gray-900">{b.product}</b> },
+              { head: t("Batch number"), cell: (b) => b.batchNo || "—" },
+              { head: t("Expiry date"), cell: (b) => (b.expiry ? <Badge tone={b.expiry < new Date().toISOString().slice(0, 10) ? "red" : "gray"}>{date(b.expiry)}</Badge> : "—") },
+              { head: t("Qty"), num: true, cell: (b) => number(b.quantity) },
+            ]}
+          />
+        ) : tab === "moves" ? (
           <Table
             rows={moves.data ?? []}
             empty={t("Nothing yet.")}
@@ -65,7 +81,12 @@ export function InventoryPage() {
               { head: t("Minimum"), num: true, cell: (p) => number(p.minStock) },
               { head: t("Cost"), num: true, cell: (p) => (p.costPrice ? money(p.costPrice) : "—") },
               { head: t("Value"), num: true, cell: (p) => (p.trackStock ? money(Math.round(Math.max(p.stock, 0) * p.costPrice * 100) / 100) : "—") },
-              { head: "", num: true, cell: (p) => <Button variant="secondary" className="!py-1" onClick={() => setAdjusting(p)}><SlidersHorizontal className="h-3.5 w-3.5" /> {t("Adjust")}</Button> },
+              { head: "", num: true, cell: (p) => (
+                <span className="inline-flex gap-1">
+                  {!p.bundle && <Button variant="secondary" className="!py-1" onClick={() => setAdjusting(p)}><SlidersHorizontal className="h-3.5 w-3.5" /> {t("Adjust")}</Button>}
+                  {has("branches") && branches.length > 1 && p.trackStock && here !== "all" && <Button variant="secondary" className="!py-1" onClick={() => setMoving(p)}>{t("Transfer")}</Button>}
+                </span>
+              ) },
             ]}
           />
         )}
@@ -76,16 +97,31 @@ export function InventoryPage() {
           fields={[
             { name: "action", label: t("What happened"), type: "select", options: [{ value: "add", label: t("Stock came in") }, { value: "remove", label: t("Stock went out") }, { value: "count", label: t("Counted on the shelf") }, { value: "damaged", label: t("Damaged") }, { value: "expired", label: t("Expired") }] },
             { name: "quantity", label: t("Quantity"), type: "number", required: true },
+            ...(adjusting.batchTracked ? [{ name: "batchNo", label: t("Batch number") }, { name: "expiry", label: t("Expiry date"), type: "date" as const }] : []),
             { name: "note", label: t("Note (optional)"), wide: true },
           ]}
           onClose={() => setAdjusting(null)}
           onSubmit={async (v) => {
-            await api.adjustStock({ productId: adjusting.id, action: v.action, quantity: amount(v.quantity), note: v.note });
-            await Promise.all([products.reload(), moves.reload()]);
+            await api.adjustStock({ productId: adjusting.id, action: v.action, quantity: amount(v.quantity), note: v.note, batchNo: v.batchNo ?? "", expiry: v.expiry || null });
+            await Promise.all([products.reload(), moves.reload(), batches.reload()]);
           }}
         >
           <p className="text-sm text-gray-600">{t("In stock")}: <b className="text-gray-900">{number(adjusting.stock)}</b></p>
         </FormDialog>
+      )}
+      {moving && (
+        <FormDialog
+          title={`${t("Transfer")} — ${fullName(moving, all)}`}
+          fields={[
+            { name: "toBranchId", label: t("To branch"), type: "select", options: branches.filter((b) => b.id !== current).map((b) => ({ value: b.id, label: b.name })) },
+            { name: "quantity", label: t("Quantity"), type: "number", required: true },
+          ]}
+          onClose={() => setMoving(null)}
+          onSubmit={async (v) => {
+            await api.transfer({ productId: moving.id, toBranchId: v.toBranchId, quantity: amount(v.quantity) });
+            await Promise.all([products.reload(), moves.reload(), batches.reload()]);
+          }}
+        />
       )}
     </Page>
   );

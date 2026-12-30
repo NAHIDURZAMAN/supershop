@@ -1,0 +1,8 @@
+**/node_modules
+**/dist
+**/.env
+backups
+backend/uploads
+backend/src/generated
+.git
+*.pdf

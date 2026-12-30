@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { LayoutGrid, List, Minus, PauseCircle, Plus, ScanBarcode, ShoppingCart, Tag, Trash2, UserPlus, X, FileText } from "lucide-react";
-import { api, ApiError, type Customer, type Held, type Product, type Sale, type User } from "@/api";
+import { api, ApiError, type Customer, type Held, type NewSale, type Product, type Sale, type User } from "@/api";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
@@ -8,7 +8,9 @@ import { Spinner } from "@/components/ui/Spinner";
 import { Badge, FormDialog } from "@/components/ui/kit";
 import { useToasts } from "@/components/ui/Toast";
 import { matchesSearch } from "@/features/calc";
-import { MemoDialog } from "@/features/Memo";
+import { DocDialog, MemoDialog, type Doc } from "@/features/Memo";
+import { PayCode } from "@/features/PayCode";
+import { queueSale, unreachable } from "@/lib/offline";
 import { ProductIcon } from "@/features/ProductIcon";
 import { useBusiness } from "@/lib/business";
 import { errorMessage } from "@/lib/errors";
@@ -23,6 +25,9 @@ interface Line {
   weighed: boolean;
   quantity: number;
   discount: number;
+  /** Set when each one sold needs its number. */
+  needsSerial?: boolean;
+  serials?: string;
 }
 
 const stored = (key: string, fallback: string) => {
@@ -42,7 +47,7 @@ const store = (key: string, value: string) => {
 
 /** The counter: products on the left, the memo on the right, payment in its own window. */
 export function CounterPage({ active, user, resume, onResumed }: { active: boolean; user: User; resume: Held | null; onResumed: () => void }) {
-  const { business, reload, t, has, money, number } = useBusiness();
+  const { business, reload, t, has, money, number, date } = useBusiness();
   const { toasts, push } = useToasts();
   const [products, setProducts] = useState<Product[] | null>(null);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -56,18 +61,29 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
   const [customerId, setCustomerId] = useState<string | null>(null);
   const [walkIn, setWalkIn] = useState({ name: "", phone: "" });
   const [heldId, setHeldId] = useState<string | null>(null);
+  const [table, setTable] = useState("");
+  const [prescription, setPrescription] = useState("");
+  const [pointsText, setPointsText] = useState("");
+  /** What the kitchen already has for this memo. */
+  const [cooking, setCooking] = useState<Record<string, number>>({});
   const [variantsOf, setVariantsOf] = useState<Product | null>(null);
   const [weighing, setWeighing] = useState<{ product: Product; name: string } | null>(null);
   const [editing, setEditing] = useState<Line | null>(null);
   const [dialog, setDialog] = useState<"pay" | "hold" | "quote" | "customer" | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [memo, setMemo] = useState<Sale | null>(null);
+  /** The paper for a sale that has not reached the server yet. */
+  const [slip, setSlip] = useState<Doc | null>(null);
   const searchBox = useRef<HTMLInputElement>(null);
   const prices = useRef(new Map<string, number>());
 
   const may = (p: User["permissions"][number]) => user.permissions.includes(p);
   const mayDiscount = has("discounts") && may("sales.discount");
   const { decimals } = business;
+
+  const wholesale = useRef(false);
+  const priceOf = (p: Product) => (wholesale.current && p.wholesalePrice > 0 ? p.wholesalePrice : p.unitPrice);
+  wholesale.current = !!customers.find((c) => c.id === customerId)?.wholesale;
 
   /** Reads products, prices and settings again, and says so if something in the cart changed. */
   const load = useCallback(async () => {
@@ -80,7 +96,8 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
         const next = cart.flatMap((l) => {
           const p = items.find((i) => i.id === l.id);
           if (!p) return [];
-          return [p.unitPrice === l.listed ? l : { ...l, listed: p.unitPrice, unitPrice: p.unitPrice }];
+          const listed = priceOf(p);
+          return [listed === l.listed ? l : { ...l, listed, unitPrice: listed }];
         });
         const changed = next.length !== cart.length || next.some((l, i) => l !== cart[i]);
         if (changed) setNotice(true);
@@ -103,7 +120,9 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
   // A held memo or quotation brought back to the counter.
   useEffect(() => {
     if (!resume) return;
-    setLines(resume.cart.items.map((i) => ({ ...i, listed: prices.current.get(i.id) ?? i.unitPrice, weighed: !Number.isInteger(i.quantity) })));
+    setLines(resume.cart.items.map((i) => ({ ...i, listed: prices.current.get(i.id) ?? i.unitPrice, weighed: !Number.isInteger(i.quantity), needsSerial: has("serials") && !!(products ?? []).find((p) => p.id === i.id)?.serialTracked })));
+    setTable(resume.tableName);
+    setCooking(resume.tableName ? Object.fromEntries(resume.cart.items.map((i) => [i.id, i.quantity])) : {});
     setDiscountText(resume.cart.discount ? String(resume.cart.discount) : "");
     setCustomerId(resume.customerId);
     setHeldId(resume.id);
@@ -118,7 +137,7 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
     setLines((cart) => {
       const found = cart.find((l) => l.id === p.id);
       if (found) return cart.map((l) => (l.id === p.id ? { ...l, quantity: Math.round((l.quantity + quantity) * 1000) / 1000 } : l));
-      return [...cart, { id: p.id, name: nameOf(p), unitPrice: p.unitPrice, listed: p.unitPrice, weighed: p.weighed, quantity, discount: 0 }];
+      return [...cart, { id: p.id, name: nameOf(p), unitPrice: priceOf(p), listed: priceOf(p), weighed: p.weighed, quantity, discount: 0, needsSerial: has("serials") && p.serialTracked }];
     });
   };
   const pick = (p: Product) => {
@@ -164,12 +183,26 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
 
   const discount = mayDiscount ? parseAmount(discountText, business.numberLocale) : 0;
   const taxRate = has("tax") ? business.taxRate : 0;
-  const bill = totals({ lines, discount: discount ?? 0, taxRate, taxInclusive: business.taxInclusive, decimals });
+  const customer = customers.find((c) => c.id === customerId) ?? null;
+  // The same sums as the server: the customer's standing discount, then points, after the discount by hand.
+  const gross = lines.reduce((s, l) => s + lineMinor(l, decimals), 0);
+  const manual = toMinor(discount ?? 0, decimals);
+  const standing = customer ? Math.round(((gross - manual) * customer.discountPercent) / 100) : 0;
+  const worth = business.loyaltyValue;
+  const asked = has("loyalty") && customer && worth > 0 ? Math.min(Math.floor(Number(latinDigits(pointsText)) || 0), customer.points) : 0;
+  const room = Math.max(gross - manual - standing, 0);
+  const pointsUsed = asked ? Math.min(asked, Math.ceil(room / toMinor(worth, decimals))) : 0;
+  const pointsOff = Math.min(toMinor(pointsUsed * worth, decimals), room);
+  const off = (manual + standing + pointsOff) / 10 ** decimals;
+  const bill = totals({ lines, discount: off, taxRate, taxInclusive: business.taxInclusive, decimals });
+  const needsRx = has("prescriptions") && lines.some((l) => all.find((p) => p.id === l.id)?.needsPrescription);
+  const serialsOf = (l: Line) => (l.serials ?? "").split(",").map((x) => x.trim()).filter(Boolean);
   const problem =
     discount === null ? t("Enter amounts as numbers.")
-    : toMinor(discount, decimals) > toMinor(bill.subtotal, decimals) || lines.some((l) => lineMinor(l, decimals) < 0) ? t("The discount is more than the bill.")
+    : manual > gross || lines.some((l) => lineMinor(l, decimals) < 0) ? t("The discount is more than the bill.")
+    : lines.some((l) => l.needsSerial && serialsOf(l).length !== l.quantity) ? t("Enter one serial number for each item that needs it.")
+    : needsRx && !prescription.trim() ? t("Enter the prescription details.")
     : null;
-  const customer = customers.find((c) => c.id === customerId) ?? null;
   const count = lines.reduce((s, l) => s + (l.weighed ? 1 : l.quantity), 0);
 
   const clear = () => {
@@ -178,6 +211,10 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
     setCustomerId(null);
     setWalkIn({ name: "", phone: "" });
     setHeldId(null);
+    setTable("");
+    setPrescription("");
+    setPointsText("");
+    setCooking({});
     setNotice(false);
     setCartOpen(false);
   };
@@ -187,6 +224,7 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
       kind,
       label,
       customerId,
+      tableName: table,
       total: bill.total,
       cart: { items: lines.map(({ id, name, unitPrice, quantity, discount: off }) => ({ id, name, unitPrice, quantity, discount: off })), discount: discount ?? 0 },
     });
@@ -194,6 +232,20 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
     if (heldId) await api.removeHeld(heldId).catch(() => undefined);
     clear();
     push(kind === "hold" ? t("Memo held") : t("Quotation saved"), "success");
+  };
+
+  /** New items go to the kitchen; a table's memo is kept until it is paid. */
+  const toKitchen = async () => {
+    const fresh = lines.map((l) => ({ name: l.name, quantity: Math.round((l.quantity - (cooking[l.id] ?? 0)) * 1000) / 1000, id: l.id })).filter((i) => i.quantity > 0);
+    if (!fresh.length) return push(t("Nothing new to send."));
+    try {
+      await api.sendToKitchen(table, fresh.map(({ name, quantity }) => ({ name, quantity })));
+      if (table) await hold("hold", `${t("Table")} ${table}`);
+      else setCooking(Object.fromEntries(lines.map((l) => [l.id, l.quantity])));
+      push(t("Sent to the kitchen"), "success");
+    } catch (err) {
+      push(errorMessage(err));
+    }
   };
 
   if (!products) return <div className="p-5">{error ? <Alert message={error} /> : <div className="flex justify-center py-16"><Spinner /></div>}</div>;
@@ -253,12 +305,34 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
               </Button>
             )}
           </div>
+          {customer && (has("loyalty") || customer.discountPercent > 0 || customer.wholesale) && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-gray-600">
+              {customer.wholesale && <Badge tone="brand">{t("Wholesale price")}</Badge>}
+              {customer.discountPercent > 0 && <Badge tone="green">{t("Discount")} {customer.discountPercent}%</Badge>}
+              {has("loyalty") && (
+                <label className="ml-auto flex items-center gap-1.5">
+                  {t("Points")}: <b>{number(customer.points)}</b>
+                  <input className="control !w-20 !py-0.5 text-right" inputMode="numeric" placeholder={t("Use")} aria-label={t("Use points")} value={pointsText} onChange={(e) => setPointsText(e.target.value)} />
+                </label>
+              )}
+            </div>
+          )}
           {!customerId && (
             <div className="grid grid-cols-2 gap-2">
               <input className="control !py-1.5" placeholder={t("Customer name")} aria-label={t("Customer name")} maxLength={80} value={walkIn.name} onChange={(e) => setWalkIn({ ...walkIn, name: e.target.value })} />
               <input className="control !py-1.5" placeholder={t("Phone")} aria-label={t("Phone")} inputMode="tel" maxLength={30} value={walkIn.phone} onChange={(e) => setWalkIn({ ...walkIn, phone: e.target.value })} />
             </div>
           )}
+        </div>
+      )}
+
+      {has("restaurant") && (
+        <div className="flex gap-2 border-b border-gray-200 px-4 py-2">
+          <select className="control !py-1.5" aria-label={t("Table")} value={table} onChange={(e) => setTable(e.target.value)}>
+            <option value="">{t("Takeaway")}</option>
+            {[...new Set([...business.tables, ...(table ? [table] : [])])].map((name) => <option key={name} value={name}>{t("Table")} {name}</option>)}
+          </select>
+          <Button variant="secondary" className="shrink-0 !py-1.5" disabled={!lines.length} onClick={() => void toKitchen()}>{t("Send to kitchen")}</Button>
         </div>
       )}
 
@@ -289,6 +363,9 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
                     <button type="button" className="rounded p-1 text-gray-400 hover:text-[#dc2626]" aria-label={`${t("Remove")} ${l.name}`} onClick={() => change(l.id, 0)}><Trash2 className="h-4 w-4" /></button>
                   </span>
                 </div>
+                {l.needsSerial && (
+                  <input className="control mt-1.5 !py-1 text-xs" placeholder={l.quantity > 1 ? t("Serial numbers, separated by commas") : t("Serial number")} aria-label={`${t("Serial number")} ${l.name}`} value={l.serials ?? ""} onChange={(e) => setLines((c) => c.map((x) => (x.id === l.id ? { ...x, serials: e.target.value } : x)))} />
+                )}
               </li>
             ))}
           </ul>
@@ -304,6 +381,8 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
             <input className="control !w-28 !py-1 text-right" inputMode="decimal" placeholder="0" value={discountText} onChange={(e) => setDiscountText(e.target.value)} />
           </label>
         )}
+        {standing + pointsOff > 0 && <div className="flex justify-between text-sm text-[#16a34a]"><span>{t("Customer's discount")}</span><span className="tabular-nums">−{money((standing + pointsOff) / 10 ** decimals)}</span></div>}
+        {needsRx && <input className="control !py-1.5" placeholder={t("Prescription: doctor, patient, date")} aria-label={t("Prescription")} maxLength={200} value={prescription} onChange={(e) => setPrescription(e.target.value)} />}
         {taxRate > 0 && (
           <div className="flex justify-between text-sm text-gray-600">
             <span>{business.taxInclusive ? `${t("Includes")} ` : ""}{business.taxName} {taxRate}%</span>
@@ -442,9 +521,9 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
           customer={customer}
           onClose={() => setDialog(null)}
           onPay={async (payments, clientKey) => {
-            const sale = await api.sell({
+            const request: NewSale = {
               clientKey,
-              items: lines.map((l) => ({ id: l.id, quantity: l.quantity, discount: l.discount, ...(l.unitPrice !== l.listed && { price: l.unitPrice }) })),
+              items: lines.map((l) => ({ id: l.id, quantity: l.quantity, discount: l.discount, ...(l.unitPrice !== l.listed && { price: l.unitPrice }), ...(l.needsSerial && { serials: serialsOf(l) }) })),
               total: bill.total,
               discount: discount!,
               payments,
@@ -452,7 +531,38 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
               customerName: walkIn.name,
               customerPhone: walkIn.phone,
               heldId,
-            });
+              tableName: table,
+              prescription: prescription.trim(),
+              usePoints: pointsUsed,
+            };
+            let sale: Sale;
+            try {
+              sale = await api.sell(request);
+            } catch (err) {
+              if (!unreachable(err)) throw err;
+              // Kept on this computer and sent when the server is back.
+              const soldAt = new Date().toISOString();
+              queueSale({ sale: { ...request, soldAt }, total: bill.total });
+              const paid = payments.reduce((s, p) => s + p.amount, 0);
+              setSlip({
+                title: business.receiptTitle,
+                number: t("Memo number to follow"),
+                when: date(soldAt, true),
+                meta: customer ? [[t("Customer"), customer.name]] : [],
+                items: lines.map((l) => ({ ...l, subtotal: lineMinor(l, decimals) / 10 ** decimals, serials: serialsOf(l) })),
+                totals: [
+                  ...(off ? [[t("Discount"), money(-off)] as [string, string]] : []),
+                  ...(taxRate ? [[`${business.taxName} ${taxRate}%`, money(bill.tax)] as [string, string]] : []),
+                  [t("TOTAL"), money(bill.total), true],
+                  [t("Paid"), money(Math.min(paid, bill.total))],
+                  ...(paid > bill.total ? [[t("Change"), money((toMinor(paid, decimals) - toMinor(bill.total, decimals)) / 10 ** decimals)] as [string, string]] : []),
+                ],
+              });
+              clear();
+              setDialog(null);
+              push(t("Server not reachable. The sale is saved here and will be sent."), "success");
+              return;
+            }
             clear();
             setDialog(null);
             setMemo(sale);
@@ -461,6 +571,7 @@ export function CounterPage({ active, user, resume, onResumed }: { active: boole
           onFail={() => void load()}
         />
       )}
+      {slip && <DocDialog doc={slip} title={t("Sale saved on this computer")} onClose={() => setSlip(null)} />}
       {memo && <MemoDialog sale={memo} title={`${t("Sale done")} — ${t("Memo")} #${memo.memoNo}`} onClose={() => { setMemo(null); searchBox.current?.focus(); }} />}
     </div>
   );
@@ -496,11 +607,12 @@ interface Part {
 /** Taking the money: one method or several, with change or a due. */
 function Payment({ total, customer, onPay, onFail, onClose }: {
   total: number; customer: Customer | null;
-  onPay: (payments: { methodId: string; amount: number }[], clientKey: string) => Promise<void>;
+  onPay: (payments: { methodId: string; amount: number; reference: string }[], clientKey: string) => Promise<void>;
   onFail: () => void; onClose: () => void;
 }) {
   const { business, t, money } = useBusiness();
   const methods = business.paymentMethods.filter((m) => m.active);
+  const [references, setReferences] = useState<Record<string, string>>({});
   // An empty amount means "exactly what is left".
   const [parts, setParts] = useState<Part[]>([{ methodId: methods[0]?.id ?? "", text: "" }]);
   const [error, setError] = useState<string | null>(null);
@@ -533,7 +645,7 @@ function Payment({ total, customer, onPay, onFail, onClose }: {
     setBusy(true);
     setError(null);
     try {
-      await onPay(parts.map((p, i) => ({ methodId: p.methodId, amount: amounts[i] })), key.current);
+      await onPay(parts.map((p, i) => ({ methodId: p.methodId, amount: amounts[i], reference: references[p.methodId]?.trim() ?? "" })), key.current);
     } catch (err) {
       setError(errorMessage(err));
       // The first attempt did get through: another press is then a new memo, on purpose.
@@ -560,6 +672,12 @@ function Payment({ total, customer, onPay, onFail, onClose }: {
                 </button>
               ))}
             </div>
+            {methods.filter((m) => m.id === p.methodId && !m.isCash).map((m) => (
+              <div key={m.id} className="space-y-2">
+                <PayCode method={m} />
+                <input className="control !py-1.5" maxLength={60} placeholder={t("Transaction number (optional)")} aria-label={t("Transaction number (optional)")} value={references[m.id] ?? ""} onChange={(e) => setReferences({ ...references, [m.id]: e.target.value })} />
+              </div>
+            ))}
             <div className="flex items-center gap-2">
               <input className="control text-right text-lg" inputMode="decimal" autoFocus={i === 0} aria-label={t("Amount")} placeholder={money(i === blank ? amounts[i] : 0)} value={p.text} onChange={(e) => set(i, { text: e.target.value })} />
               {!single && <button type="button" className="p-1 text-gray-400 hover:text-[#dc2626]" aria-label={t("Remove")} onClick={() => setParts((list) => list.filter((_, j) => j !== i))}><X className="h-4 w-4" /></button>}

@@ -111,6 +111,12 @@ const MODULE_TEXT: Record<Module, [string, string]> = {
   expenses: ["Expenses", "Record what the business spends"],
   quotes: ["Hold and quotations", "Put a memo aside, or give a price offer"],
   shifts: ["Cash drawer", "Open and close cashier shifts and check the cash"],
+  loyalty: ["Loyalty points", "Customers earn points and spend them"],
+  batches: ["Batches and expiry", "Batch numbers and expiry dates, oldest sold first"],
+  serials: ["Serial numbers and warranty", "Record each serial number sold and its warranty"],
+  prescriptions: ["Prescriptions", "Ask for prescription details before selling marked medicines"],
+  restaurant: ["Restaurant", "Tables and kitchen orders"],
+  branches: ["Branches", "Several shops, each with its own stock and sales"],
 };
 
 export function ModuleChoices({ value, onChange, t }: { value: Module[]; onChange: (modules: Module[]) => void; t: Translate }) {

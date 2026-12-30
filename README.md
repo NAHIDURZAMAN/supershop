@@ -7,6 +7,8 @@ Point of sale for a shop of any kind. A setup wizard shapes it to the business; 
 | Menu | |
 | --- | --- |
 | Dashboard | today, 7 and 30 days, net profit, 14-day chart, best and slow sellers, low stock |
+| Payment QR | your bKash, Nagad or bank numbers with their QR codes, shown at payment and printable as a poster |
+| Kitchen | orders by table or takeaway (restaurant module) |
 | Counter | barcode scanning (F2 search, F9 charge), categories, grid or list, variants, weighed goods, line and memo discounts, price change by permission, split payment, due, change, customer |
 | Sales | search, date ranges, dues, collect a due, return goods, void, reprint, CSV export |
 | Held & quotations | hold a memo, save and print a quotation, turn either into a sale |
@@ -17,15 +19,27 @@ Point of sale for a shop of any kind. A setup wizard shapes it to the business; 
 | Expenses | by date and category, export |
 | Cash drawer | open and close a shift, expected against counted cash |
 | Reports | by day, product, category, method, cashier; profit; Excel (CSV) and print |
+| Optional modules | loyalty points, batches and expiry, serial numbers and warranty, prescriptions, restaurant, branches with their own stock and transfers |
+| Also | wholesale price and standing customer discount, bundles, buying in packs, nightly backup |
 | Settings | business, logo, brand colour, region and tax, modules, product fields, payment methods, receipt (58/80 mm, A4), users, roles, data download, activity log |
 
 Screens are in English or Bangla (server error messages are English), light or dark, and work on phones.
 
-**Not built:** payment gateways (methods are only recorded), offline use without the server, more than one
-branch, installers, batch and expiry tracking, unit conversion, serial numbers, bundles, wholesale price
-lists, loyalty points, restaurant tables and kitchen orders, pharmacy controls, automatic scheduled backup.
+**Payments** are recorded, not collected: the customer pays with their own app and you note the transaction
+number. Confirming a payment automatically needs a gateway and a merchant account.
 
-## Run
+**If the server can't be reached**, a counter that is already open keeps selling: sales wait in that browser,
+a provisional memo can be printed, and they are sent when the server returns. Do not reload or close the page
+during the outage. A sale the server then refuses (a price changed, say) is shown for you to deal with.
+
+**Not built:** automatic payment gateways, a different price per branch, a kitchen printer, barcode scales.
+
+## Install
+
+With Docker only: run `sh install.sh` (Linux, macOS) or double-click `install.bat` (Windows), then open
+http://localhost:3060. Run it again after an update. Nightly backup on Linux: `sh scripts/schedule-backup.sh`.
+
+## Run for development
 
 Needs Node 22+ and Docker.
 

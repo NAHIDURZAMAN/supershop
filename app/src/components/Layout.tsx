@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, useLocation } from "react-router-dom";
-import { BarChart3, Boxes, Contact, KeyRound, LayoutDashboard, LogOut, Menu, Monitor, Moon, Package, PanelLeftClose, PanelLeftOpen, PauseCircle, Receipt, Settings, ShoppingCart, Store, Sun, Truck, Wallet, Banknote } from "lucide-react";
-import type { User } from "@/api";
+import { BarChart3, Boxes, Contact, KeyRound, LayoutDashboard, LogOut, Menu, Monitor, Moon, Package, PanelLeftClose, PanelLeftOpen, PauseCircle, QrCode, ChefHat, Receipt, Settings, ShoppingCart, Store, Sun, Truck, Wallet, Banknote } from "lucide-react";
+import { chosenBranch, type User } from "@/api";
+import { WaitingSales } from "@/features/Waiting";
 import { useBusiness } from "@/lib/business";
 import { useTheme } from "@/lib/theme";
 
@@ -21,6 +22,8 @@ export function usePages(user: User): PageDef[] {
   return [
     page("Overview", "/dashboard", "Dashboard", LayoutDashboard, may("reports.view")),
     page("Selling", "/counter", "Counter", ShoppingCart, may("sales.create")),
+    page("Selling", "/pay-codes", "Payment QR", QrCode, may("sales.create")),
+    page("Selling", "/kitchen", "Kitchen", ChefHat, has("restaurant") && may("sales.create")),
     page("Selling", "/sales", "Sales", Receipt, may("sales.create", "sales.view_all")),
     page("Selling", "/held", "Held & quotations", PauseCircle, has("quotes") && may("sales.create")),
     page("Selling", "/customers", "Customers", Contact, has("customers") && may("customers.manage")),
@@ -51,6 +54,19 @@ export function Layout({ user, pages, onSignOut, onPassword, children }: { user:
   const [narrow, setNarrow] = useState(() => stored("sidebar") === "narrow");
   const [open, setOpen] = useState(false);
   useEffect(() => setOpen(false), [pathname]);
+  const { has } = useBusiness();
+  const branches = business.branches.filter((b) => b.active);
+  const saved = chosenBranch();
+  const branch = user.branchId ?? (saved === "all" || branches.some((b) => b.id === saved) ? saved : (branches[0]?.id ?? ""));
+  const pickBranch = (id: string) => {
+    try {
+      localStorage.setItem("branch", id);
+    } catch {
+      /* storage unavailable */
+    }
+    // Everything on screen belongs to the old branch.
+    window.location.reload();
+  };
   const current = pages.find((p) => p.path === pathname);
   const groups = [...new Set(pages.map((p) => p.group))];
   const collapse = () => {
@@ -97,6 +113,12 @@ export function Layout({ user, pages, onSignOut, onPassword, children }: { user:
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-gray-200/80 bg-surface/80 px-3 backdrop-blur sm:px-5">
           <button type="button" className={`${icon} lg:hidden`} onClick={() => setOpen(true)} aria-label={t("Menu")}><Menu className="h-5 w-5" /></button>
           <h1 className="mr-auto truncate text-lg font-semibold text-gray-900">{current ? t(current.label) : ""}</h1>
+          {has("branches") && branches.length > 0 && (
+            <select className="control !w-auto !py-1.5 max-w-[11rem]" aria-label={t("Branch")} value={branch} disabled={!!user.branchId} onChange={(e) => pickBranch(e.target.value)}>
+              {!user.branchId && <option value="all">{t("All branches")}</option>}
+              {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+            </select>
+          )}
           <button type="button" className={icon} onClick={() => setMode(nextTheme)} aria-label={t("Change theme")} title={`${t("Change theme")}: ${t(mode)}`}>
             {mode === "system" ? <Monitor className="h-4 w-4" /> : resolved === "dark" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
           </button>
@@ -110,6 +132,7 @@ export function Layout({ user, pages, onSignOut, onPassword, children }: { user:
           </div>
           <button type="button" className={icon} onClick={onSignOut} aria-label={t("Sign out")} title={t("Sign out")}><LogOut className="h-4 w-4" /></button>
         </header>
+        <WaitingSales />
         <main className="min-h-0 flex-1 overflow-y-auto">{children}</main>
       </div>
     </div>

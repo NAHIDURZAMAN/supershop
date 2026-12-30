@@ -20,6 +20,8 @@ import { DashboardPage } from "@/pages/DashboardPage";
 import { DrawerPage } from "@/pages/DrawerPage";
 import { ExpensesPage } from "@/pages/ExpensesPage";
 import { HeldPage } from "@/pages/HeldPage";
+import { KitchenPage } from "@/pages/KitchenPage";
+import { PayCodesPage } from "@/pages/PayCodesPage";
 import { InventoryPage } from "@/pages/InventoryPage";
 import { ProductsPage } from "@/pages/ProductsPage";
 import { PurchasesPage } from "@/pages/PurchasesPage";
@@ -101,6 +103,8 @@ function Shell({ user, onSignOut }: { user: User; onSignOut: () => void }) {
   const page = pages.find((p) => p.path === pathname)?.path;
   const views: Record<string, () => ReactNode> = {
     "/dashboard": () => <DashboardPage />,
+    "/pay-codes": () => <PayCodesPage user={user} />,
+    "/kitchen": () => <KitchenPage />,
     "/sales": () => <SalesPage user={user} />,
     "/held": () => <HeldPage user={user} onResume={(held) => { setResume(held); navigate("/counter"); }} />,
     "/customers": () => <CustomersPage />,

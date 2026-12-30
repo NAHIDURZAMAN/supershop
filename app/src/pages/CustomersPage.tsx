@@ -22,8 +22,12 @@ export function useContactFields(): FormField[] {
 export const contactOf = ({ name, phone, email, address, notes }: Contact) => ({ name, phone, email, address, notes });
 
 export function CustomersPage() {
-  const { t, money, number, date } = useBusiness();
-  const fields = useContactFields();
+  const { t, money, number, date, has } = useBusiness();
+  const fields: FormField[] = [
+    ...useContactFields(),
+    { name: "wholesale", label: t("Price level"), type: "select", options: [{ value: "no", label: t("Retail price") }, { value: "yes", label: t("Wholesale price") }] },
+    { name: "discountPercent", label: t("Standing discount (%)"), type: "number" },
+  ];
   const { data, error, reload } = useLoad(() => api.customers(), []);
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<{ item: Customer | null } | null>(null);
@@ -51,7 +55,8 @@ export function CustomersPage() {
           empty={t("No customers yet.")}
           onRow={setOpen}
           columns={[
-            { head: t("Name"), cell: (c) => <b className="text-gray-900">{c.name}</b> },
+            { head: t("Name"), cell: (c) => <span className="flex items-center gap-2"><b className="text-gray-900">{c.name}</b>{c.wholesale && <Badge tone="brand">{t("Wholesale")}</Badge>}</span> },
+            ...(has("loyalty") ? [{ head: t("Points"), num: true, cell: (c: Customer) => number(c.points) }] : []),
             { head: t("Phone"), cell: (c) => c.phone || "—" },
             { head: t("Memos"), num: true, cell: (c) => number(c.memos) },
             { head: t("Total purchases"), num: true, cell: (c) => money(c.purchases) },
@@ -73,10 +78,12 @@ export function CustomersPage() {
         <FormDialog
           title={editing.item ? t("Edit customer") : t("Add customer")}
           fields={fields}
-          initial={editing.item ? contactOf(editing.item) : {}}
+          initial={editing.item ? { ...contactOf(editing.item), wholesale: editing.item.wholesale ? "yes" : "no", discountPercent: editing.item.discountPercent ? String(editing.item.discountPercent) : "" } : {}}
           onClose={() => setEditing(null)}
           onSubmit={async (v) => {
-            await api.saveCustomer(editing.item?.id ?? null, v);
+            const percent = Number(v.discountPercent || 0);
+            if (!(percent >= 0 && percent <= 100)) throw new Error(t("Enter amounts as numbers."));
+            await api.saveCustomer(editing.item?.id ?? null, { name: v.name, phone: v.phone, email: v.email, address: v.address, notes: v.notes, wholesale: v.wholesale === "yes", discountPercent: percent });
             await reload();
           }}
         />
