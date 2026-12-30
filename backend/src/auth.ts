@@ -1,10 +1,12 @@
 import bcrypt from "bcryptjs";
-import { Router, type Request, type RequestHandler } from "express";
-import rateLimit from "express-rate-limit";
+import { Router, type Request, type RequestHandler, type Response } from "express";
+import { rateLimit } from "express-rate-limit";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { prisma } from "./db.js";
+import type { Business, Role, User } from "./generated/prisma/client.js";
 import { HttpError, ok, parse } from "./http.js";
+import { PERMISSIONS, type Permission } from "./presets.js";
 
 const secret = process.env.JWT_SECRET ?? "";
 if (secret.length < 32) throw new Error("JWT_SECRET must be at least 32 characters (see .env.example)");
@@ -12,55 +14,95 @@ if (secret.length < 32) throw new Error("JWT_SECRET must be at least 32 characte
 const COOKIE = "supershop";
 const HOURS = 14; // one long shift
 
-export interface SessionUser {
-  id: string;
-  username: string;
-  name: string;
-  role: "ADMIN" | "CASHIER";
+/** Who is asking, and for which business. Every query is limited to `business.id`. */
+export interface Session {
+  user: User & { role: Role };
+  business: Business;
+  permissions: Permission[];
 }
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
-      user?: SessionUser;
+      session?: Session;
     }
   }
 }
 
-const present = (u: { id: string; username: string; name: string; role: string }): SessionUser => ({ id: u.id, username: u.username, name: u.name, role: u.role as SessionUser["role"] });
+export const password = z.string().min(8, "The password needs at least 8 characters").max(100);
+export const username = z.string().trim().toLowerCase().regex(/^[a-z0-9._-]{3,30}$/, "Username: 3–30 letters, digits, dot, dash");
 
-/** The user is read on every request, so deactivating someone takes effect at once. */
-export const signedIn: RequestHandler = async (req, _res, next) => {
-  try {
-    const { sub } = jwt.verify(req.cookies?.[COOKIE] ?? "", secret) as { sub: string };
-    const user = await prisma.user.findUnique({ where: { id: sub } });
-    if (!user?.active) return next(new HttpError(401, "Please sign in"));
-    req.user = present(user);
-    next();
-  } catch {
-    next(new HttpError(401, "Please sign in"));
-  }
-};
+export const permissionsOf = (role: Role): Permission[] => (role.isOwner ? [...PERMISSIONS] : (role.permissions as Permission[]));
 
-export const adminOnly: RequestHandler = (req, _res, next) => next(req.user?.role === "ADMIN" ? undefined : new HttpError(403, "Only an admin can do this"));
+export const presentUser = (user: User & { role: Role }) => ({
+  id: user.id,
+  username: user.username,
+  name: user.name,
+  roleId: user.roleId,
+  role: user.role.name,
+  isOwner: user.role.isOwner,
+  permissions: permissionsOf(user.role),
+  active: user.active,
+});
 
-export const userOf = (req: Request) => req.user!;
-
-export const authRoutes = Router();
-authRoutes.post("/login", rateLimit({ windowMs: 15 * 60_000, limit: 20, skipSuccessfulRequests: true, message: { status: "error", error: { name: "TooMany", message: "Too many attempts. Try again later." } } }), async (req, res) => {
-  const { username, password } = parse(z.object({ username: z.string().trim().toLowerCase(), password: z.string().max(100) }), req.body);
-  const user = await prisma.user.findUnique({ where: { username } });
-  if (!user?.active || !(await bcrypt.compare(password, user.passwordHash))) throw new HttpError(401, "Wrong username or password");
-  res.cookie(COOKIE, jwt.sign({ sub: user.id }, secret, { expiresIn: `${HOURS}h` }), {
+export function startSession(res: Response, user: User) {
+  res.cookie(COOKIE, jwt.sign({ sub: user.id, v: user.tokenVersion }, secret, { expiresIn: `${HOURS}h` }), {
     httpOnly: true,
     sameSite: "strict",
     secure: process.env.COOKIE_SECURE === "true",
     maxAge: HOURS * 3_600_000,
   });
-  ok(res, present(user));
+}
+
+/** Read on every request, so disabling a user or changing a password or role takes effect at once. */
+export const signedIn: RequestHandler = async (req, _res, next) => {
+  let claims: { sub: string; v: number };
+  try {
+    claims = jwt.verify(req.cookies?.[COOKIE] ?? "", secret) as { sub: string; v: number };
+  } catch {
+    return next(new HttpError(401, "Please sign in"));
+  }
+  const found = await prisma.user.findUnique({ where: { id: claims.sub }, include: { role: true, business: true } });
+  if (!found?.active || found.tokenVersion !== claims.v) return next(new HttpError(401, "Please sign in"));
+  const { business, ...user } = found;
+  req.session = { user, business, permissions: permissionsOf(user.role) };
+  next();
+};
+
+export const sessionOf = (req: Request) => req.session!;
+export const can = (req: Request, permission: Permission) => sessionOf(req).permissions.includes(permission);
+export const need =
+  (permission: Permission): RequestHandler =>
+  (req, _res, next) =>
+    next(can(req, permission) ? undefined : new HttpError(403, "You don't have permission to do this"));
+
+export const authRoutes = Router();
+
+const limit = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 20,
+  skipSuccessfulRequests: true,
+  message: { status: "error", error: { name: "TooMany", message: "Too many attempts. Try again later." } },
+});
+
+authRoutes.post("/login", limit, async (req, res) => {
+  const input = parse(z.object({ username: z.string().trim().toLowerCase(), password: z.string().max(100) }), req.body);
+  const user = await prisma.user.findUnique({ where: { username: input.username }, include: { role: true } });
+  if (!user?.active || !(await bcrypt.compare(input.password, user.passwordHash))) throw new HttpError(401, "Wrong username or password");
+  startSession(res, user);
+  ok(res, presentUser(user));
 });
 authRoutes.post("/logout", (_req, res) => {
   res.clearCookie(COOKIE);
   ok(res, null);
 });
-authRoutes.get("/me", signedIn, (req, res) => ok(res, userOf(req)));
+authRoutes.get("/me", signedIn, (req, res) => ok(res, presentUser(sessionOf(req).user)));
+/** Anyone changes their own password; their other sessions end. */
+authRoutes.post("/password", limit, signedIn, async (req, res) => {
+  const input = parse(z.object({ current: z.string().max(100), next: password }), req.body);
+  const { user } = sessionOf(req);
+  if (!(await bcrypt.compare(input.current, user.passwordHash))) throw new HttpError(422, "The current password is wrong");
+  const updated = await prisma.user.update({ where: { id: user.id }, data: { passwordHash: await bcrypt.hash(input.next, 12), tokenVersion: { increment: 1 } } });
+  startSession(res, updated);
+  ok(res, null);
+});

@@ -1,122 +1,114 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, type Shop, type User } from "@/api";
-import { Alert } from "@/components/ui/Alert";
+import { useState, type FormEvent } from "react";
+import { api, type Profile, type User } from "@/api";
 import { Button } from "@/components/ui/Button";
-import { SelectField, TextField } from "@/components/ui/Field";
-import { useToasts } from "@/components/ui/Toast";
+import { useToasts, type ToastTone } from "@/components/ui/Toast";
+import { useBusiness } from "@/lib/business";
 import { errorMessage } from "@/lib/errors";
+import { ModuleChoices, ProfileFields, ReceiptFields, RegionalFields, TaxFields } from "./settings/forms";
+import { FieldsTab, PaymentsTab } from "./settings/lists";
+import { RolesTab, UsersTab } from "./settings/users";
 
-const CARD = "space-y-3 rounded-lg border border-gray-200 bg-white p-4";
-const EMPTY = { username: "", name: "", password: "", role: "CASHIER" as User["role"] };
+/** Runs a change and says how it went. */
+export type Run = (action: () => Promise<unknown>, done?: string) => Promise<boolean>;
+export const CARD = "space-y-4 rounded-lg border border-gray-200 bg-white p-4 sm:p-5";
 
-/** Admins: what the memo says about the shop, and who can sign in. */
+const TABS = [
+  { id: "business", label: "Business", needs: "settings.manage" },
+  { id: "region", label: "Region & tax", needs: "settings.manage" },
+  { id: "modules", label: "Modules", needs: "settings.manage" },
+  { id: "fields", label: "Product fields", needs: "settings.manage" },
+  { id: "payments", label: "Payments & receipt", needs: "settings.manage" },
+  { id: "users", label: "Users", needs: "users.manage" },
+  { id: "roles", label: "Roles", needs: "users.manage" },
+] as const;
+
+/** The part of the business profile a tab edits, with its own Save button. */
+function ProfileForm({ keys, run, children }: { keys: (keyof Profile)[]; run: Run; children: (value: Profile, patch: (p: Partial<Profile>) => void) => React.ReactNode }) {
+  const { business, reload, t } = useBusiness();
+  const [changes, setChanges] = useState<Partial<Profile>>({});
+  const value = { ...business, ...changes };
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    const patch = Object.fromEntries(keys.filter((k) => k in changes).map((k) => [k, changes[k]]));
+    if (await run(async () => { await api.saveBusiness(patch); await reload(); })) setChanges({});
+  };
+  return (
+    <form onSubmit={save} className={CARD}>
+      {children(value, (p) => setChanges((c) => ({ ...c, ...p })))}
+      <Button type="submit" disabled={Object.keys(changes).length === 0}>{t("Save")}</Button>
+    </form>
+  );
+}
+
 export function SettingsPage({ me }: { me: User }) {
-  const [shop, setShop] = useState<Shop | null>(null);
-  const [users, setUsers] = useState<User[]>([]);
-  const [form, setForm] = useState(EMPTY);
-  const [passwords, setPasswords] = useState<Record<string, string>>({});
-  const [error, setError] = useState<string | null>(null);
+  const { business, reload, t } = useBusiness();
   const { toasts, push } = useToasts();
-
-  const load = useCallback(async () => {
-    try {
-      const [details, list] = await Promise.all([api.shop(), api.users()]);
-      setShop(details);
-      setUsers(list);
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }, []);
-  useEffect(() => void load(), [load]);
-
-  const run = async (action: () => Promise<unknown>, done: string) => {
+  const tabs = TABS.filter((x) => me.permissions.includes(x.needs));
+  const [tab, setTab] = useState<string>(tabs[0].id);
+  const run: Run = async (action, done = t("Saved")) => {
     try {
       await action();
-      push(done, "success");
-      await load();
+      push(done, "success" as ToastTone);
       return true;
     } catch (err) {
       push(errorMessage(err));
       return false;
     }
   };
-
-  const addUser = async (e: FormEvent) => {
-    e.preventDefault();
-    if (await run(() => api.createUser(form), "User added")) setForm(EMPTY);
-  };
+  const logo = (action: () => Promise<unknown>) => run(async () => { await action(); await reload(); });
 
   return (
-    <div className="grid items-start gap-4 lg:grid-cols-2">
+    <div className="mx-auto max-w-4xl space-y-4">
       {toasts}
-      <Alert message={error} />
-      {shop && (
-        <form
-          className={CARD}
-          onSubmit={(e) => {
-            e.preventDefault();
-            const { name, address, phone, footer } = shop;
-            void run(() => api.saveShop({ name, address, phone, footer }), "Saved");
-          }}
-        >
-          <h2 className="text-base font-semibold text-gray-900">Shop details on the memo</h2>
-          <TextField label="Shop name" required maxLength={200} value={shop.name} onChange={(e) => setShop({ ...shop, name: e.target.value })} />
-          <TextField label="Address" maxLength={200} value={shop.address} onChange={(e) => setShop({ ...shop, address: e.target.value })} />
-          <TextField label="Phone" maxLength={200} value={shop.phone} onChange={(e) => setShop({ ...shop, phone: e.target.value })} />
-          <TextField label="Line at the bottom" maxLength={200} value={shop.footer} onChange={(e) => setShop({ ...shop, footer: e.target.value })} />
-          <Button type="submit">Save</Button>
-        </form>
-      )}
-      <div className={CARD}>
-        <h2 className="text-base font-semibold text-gray-900">Users</h2>
-        <ul className="divide-y divide-gray-100">
-          {users.map((u) => (
-            <li key={u.id} className="flex flex-wrap items-center gap-2 py-2 text-sm text-gray-700">
-              <span className="mr-auto">
-                <span className="font-medium text-gray-900">{u.name}</span> ({u.username}) · {u.role === "ADMIN" ? "Admin" : "Cashier"}
-                {!u.active && " · disabled"}
-              </span>
-              <input
-                type="password"
-                autoComplete="new-password"
-                aria-label={`New password for ${u.username}`}
-                placeholder="New password"
-                value={passwords[u.id] ?? ""}
-                onChange={(e) => setPasswords({ ...passwords, [u.id]: e.target.value })}
-                className="w-36 rounded-md border border-gray-300 bg-white px-2 py-1 text-sm"
-              />
-              <Button
-                variant="secondary"
-                className="py-1"
-                disabled={!passwords[u.id]}
-                onClick={async () => {
-                  if (await run(() => api.updateUser(u.id, { password: passwords[u.id] }), "Password changed")) setPasswords({ ...passwords, [u.id]: "" });
-                }}
-              >
-                Set
-              </Button>
-              {u.id !== me.id && (
-                <Button variant="ghost" className="py-1" onClick={() => void run(() => api.updateUser(u.id, { active: !u.active }), u.active ? "Disabled" : "Enabled")}>
-                  {u.active ? "Disable" : "Enable"}
-                </Button>
-              )}
-            </li>
-          ))}
-        </ul>
-        <form onSubmit={addUser} className="space-y-3 border-t border-gray-200 pt-3">
-          <h3 className="text-sm font-semibold text-gray-900">Add a user</h3>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <TextField label="Name" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-            <TextField label="Username" required autoComplete="off" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
-            <TextField label="Password" type="password" required minLength={8} autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
-            <SelectField label="Role" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as User["role"] })}>
-              <option value="CASHIER">Cashier</option>
-              <option value="ADMIN">Admin</option>
-            </SelectField>
+      <nav className="flex flex-wrap gap-1 border-b border-gray-200">
+        {tabs.map((x) => (
+          <button key={x.id} onClick={() => setTab(x.id)} aria-current={tab === x.id ? "page" : undefined} className={`border-b-2 px-3 py-2 text-sm font-medium ${tab === x.id ? "border-violet-600 text-violet-700" : "border-transparent text-gray-500 hover:text-gray-800"}`}>
+            {t(x.label)}
+          </button>
+        ))}
+      </nav>
+      {tab === "business" && (
+        <>
+          <div className={`${CARD} flex flex-wrap items-center gap-3 !space-y-0`}>
+            {business.logoUrl && <img src={business.logoUrl} alt="" className="h-14 w-14 object-contain" />}
+            <label className="text-sm font-medium text-gray-700">
+              {t("Logo")}
+              <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="mt-1 block text-sm font-normal text-gray-600" onChange={(e) => { const file = e.target.files?.[0]; if (file) void logo(() => api.uploadLogo(file)); e.target.value = ""; }} />
+            </label>
+            {business.logoUrl && <Button variant="ghost" onClick={() => void logo(api.removeLogo)}>{t("Remove")}</Button>}
           </div>
-          <Button type="submit">Add user</Button>
-        </form>
-      </div>
+          <ProfileForm run={run} keys={["name", "description", "address", "city", "country", "postalCode", "phone", "email", "website", "registrationNo", "taxId", "openingHours"]}>
+            {(value, patch) => <ProfileFields value={value} onChange={patch} t={t} />}
+          </ProfileForm>
+        </>
+      )}
+      {tab === "region" && (
+        <ProfileForm run={run} keys={["country", "language", "currency", "currencySymbol", "decimals", "numberLocale", "timeZone", "dateFormat", "hour12", "taxName", "taxRate", "taxInclusive"]}>
+          {(value, patch) => (
+            <>
+              <RegionalFields value={value} onChange={patch} t={t} lockMoney={business.hasSales} />
+              {business.hasSales && <p className="text-xs text-gray-500">{t("The currency and its decimals are fixed once sales exist.")}</p>}
+              {value.modules.includes("tax") ? <TaxFields value={value} onChange={patch} t={t} /> : <p className="text-sm text-gray-500">{t("Switch on Tax / VAT under Modules to set a rate.")}</p>}
+            </>
+          )}
+        </ProfileForm>
+      )}
+      {tab === "modules" && (
+        <ProfileForm run={run} keys={["modules"]}>
+          {(value, patch) => <ModuleChoices value={value.modules} onChange={(modules) => patch({ modules })} t={t} />}
+        </ProfileForm>
+      )}
+      {tab === "fields" && <FieldsTab run={run} />}
+      {tab === "payments" && (
+        <>
+          <PaymentsTab run={run} />
+          <ProfileForm run={run} keys={["receiptWidth", "receiptTitle", "receiptFooter", "receiptShowCashier"]}>
+            {(value, patch) => <ReceiptFields value={value} onChange={patch} t={t} />}
+          </ProfileForm>
+        </>
+      )}
+      {tab === "users" && <UsersTab me={me} run={run} />}
+      {tab === "roles" && <RolesTab me={me} run={run} />}
     </div>
   );
 }

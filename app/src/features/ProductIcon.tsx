@@ -1,5 +1,4 @@
 import { useState, type ReactNode } from "react";
-import type { FoodCategory, FoodItem } from "@/api";
 
 /** Drawings for the menu, on a 64 × 64 canvas. Inline, so they look the same on every device and work offline. */
 
@@ -237,24 +236,25 @@ const DRAWINGS: Record<string, ReactNode> = {
   ),
 };
 
-/** Drawings an admin can choose from. */
+/** The built-in food drawings; other goods use a photo or their first letter. */
 export const DRAWING_KEYS = Object.keys(DRAWINGS);
 
-/** Shown for an unknown drawing key. */
-const CATEGORY_DRAWING: Record<FoodCategory, string> = { cakes: "cake", drinks: "milk-tea", snacks: "biscuit", meals: "clear-soup", fruits: "apple" };
-
-/** For a saved food whose menu entry is gone. */
-export const UNKNOWN_FOOD = { icon: "", category: "meals", imageUrl: null } as const;
-
-/** The food's uploaded picture, or its drawing when there is none (or it fails to load). */
-export function FoodIcon({ item, className = "" }: { item: Pick<FoodItem, "icon" | "category" | "imageUrl">; className?: string }) {
+/** The product's picture, else its drawing, else the first letter of its name. */
+export function ProductIcon({ item, className = "" }: { item: { name: string; icon: string; imageUrl: string | null }; className?: string }) {
   const [broken, setBroken] = useState<string | null>(null);
   if (item.imageUrl && item.imageUrl !== broken) {
     return <img src={item.imageUrl} alt="" draggable={false} onError={() => setBroken(item.imageUrl)} className={`rounded-md object-cover ${className}`} />;
   }
+  if (DRAWINGS[item.icon]) {
+    return (
+      <svg viewBox="0 0 64 64" className={className} aria-hidden>
+        {DRAWINGS[item.icon]}
+      </svg>
+    );
+  }
   return (
-    <svg viewBox="0 0 64 64" className={className} aria-hidden>
-      {DRAWINGS[item.icon] ?? DRAWINGS[CATEGORY_DRAWING[item.category]]}
-    </svg>
+    <span aria-hidden className={`flex items-center justify-center rounded-md bg-violet-100 text-xl font-bold text-violet-700 ${className}`}>
+      {[...item.name.trim()][0]?.toUpperCase()}
+    </span>
   );
 }

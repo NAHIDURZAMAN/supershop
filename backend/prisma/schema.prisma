@@ -7,57 +7,180 @@ datasource db {
   provider = "postgresql"
 }
 
+/// One independent business. Every other record belongs to exactly one.
+model Business {
+  id                 String   @id @default(uuid())
+  name               String
+  type               String   @default("general")
+  description        String   @default("")
+  address            String   @default("")
+  city               String   @default("")
+  country            String   @default("")
+  postalCode         String   @default("")
+  phone              String   @default("")
+  email              String   @default("")
+  website            String   @default("")
+  registrationNo     String   @default("")
+  taxId              String   @default("")
+  openingHours       String   @default("")
+  logoUrl            String?
+  currency           String   @default("BDT")
+  currencySymbol     String   @default("৳")
+  decimals           Int      @default(2)
+  /// UI language: en | bn
+  language           String   @default("en")
+  /// Digit grouping and digits, e.g. en-IN, en-US, bn-BD.
+  numberLocale       String   @default("en-IN")
+  timeZone           String   @default("Asia/Dhaka")
+  dateFormat         String   @default("dd MMM yyyy")
+  hour12             Boolean  @default(true)
+  units              String[] @default([])
+  /// Optional modules that are switched on.
+  modules            String[] @default([])
+  taxName            String   @default("VAT")
+  /// Percent.
+  taxRate            Decimal  @default(0) @db.Decimal(6, 3)
+  taxInclusive       Boolean  @default(false)
+  receiptTitle       String   @default("CASH MEMO")
+  receiptFooter      String   @default("")
+  /// 58 or 80 mm roll, or 210 for A4.
+  receiptWidth       Int      @default(80)
+  receiptShowCashier Boolean  @default(true)
+  nextMemoNo         Int      @default(1)
+  createdAt          DateTime @default(now())
+
+  users          User[]
+  roles          Role[]
+  categories     Category[]
+  attributes     Attribute[]
+  paymentMethods PaymentMethod[]
+  products       Product[]
+  sales          Sale[]
+}
+
+model Role {
+  id          String   @id @default(uuid())
+  businessId  String
+  business    Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name        String
+  permissions String[]
+  /// The owner role has every permission and can't be edited or deleted.
+  isOwner     Boolean  @default(false)
+  users       User[]
+
+  @@unique([businessId, name])
+}
+
 model User {
   id           String   @id @default(uuid())
+  businessId   String
+  business     Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
   username     String   @unique
   name         String
   passwordHash String
-  /// ADMIN | CASHIER
-  role         String
+  roleId       String
+  role         Role     @relation(fields: [roleId], references: [id])
   active       Boolean  @default(true)
+  /// Raised when the password changes: older sessions stop working.
+  tokenVersion Int      @default(0)
   createdAt    DateTime @default(now())
   sales        Sale[]   @relation("cashier")
   voided       Sale[]   @relation("voider")
 }
 
-model FoodItem {
-  id        String     @id @default(uuid())
-  name      String
-  /// Normalized name, so a food can't be listed twice. Null once deleted.
-  nameKey   String?    @unique
-  /// Extra English search words; never shown.
-  nameEn    String     @default("")
-  /// cakes | drinks | snacks | meals | fruits
-  category  String
-  unitPrice Decimal    @db.Decimal(10, 2)
-  icon      String
-  imageUrl  String?
-  active    Boolean    @default(true)
-  sortOrder Int
-  deletedAt DateTime?
-  createdAt DateTime   @default(now())
-  updatedAt DateTime   @default(now()) @updatedAt
-  lines     SaleItem[]
+model Category {
+  id         String    @id @default(uuid())
+  businessId String
+  business   Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name       String
+  position   Int
+  products   Product[]
+
+  @@unique([businessId, name])
 }
 
-/// One cash memo. Never edited or deleted; a wrong one is voided.
+/// A product field this business added, e.g. Size, Brand or Expiry date.
+model Attribute {
+  id         String   @id @default(uuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  label      String
+  /// text | number | date | choice
+  type       String
+  options    String[] @default([])
+  position   Int
+
+  @@unique([businessId, label])
+}
+
+model PaymentMethod {
+  id         String   @id @default(uuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name       String
+  /// Cash takes an amount received and gives change.
+  isCash     Boolean  @default(false)
+  active     Boolean  @default(true)
+  position   Int
+
+  @@unique([businessId, name])
+}
+
+model Product {
+  id         String     @id @default(uuid())
+  businessId String
+  business   Business   @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name       String
+  /// Normalized name, so a product can't be listed twice. Null once deleted.
+  nameKey    String?
+  /// Extra search words; never shown.
+  searchText String     @default("")
+  categoryId String?
+  category   Category?  @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  unit       String     @default("")
+  unitPrice  Decimal    @db.Decimal(14, 3)
+  /// Attribute id -> value.
+  attributes Json       @default("{}")
+  /// Built-in drawing; empty shows the first letter.
+  icon       String     @default("")
+  imageUrl   String?
+  active     Boolean    @default(true)
+  sortOrder  Int
+  deletedAt  DateTime?
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @default(now()) @updatedAt
+  lines      SaleItem[]
+
+  @@unique([businessId, nameKey])
+}
+
+/// One memo. Never edited or deleted; a wrong one is voided.
 model Sale {
   id            String     @id @default(uuid())
-  memoNo        Int        @unique @default(autoincrement())
+  businessId    String
+  business      Business   @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  memoNo        Int
   /// Sent by the till, so that a repeated request can't make a second memo.
-  clientKey     String     @unique
-  /// The calendar day in Asia/Dhaka.
+  clientKey     String
+  /// Fingerprint of the request, to tell a repeat from a changed cart.
+  requestHash   String     @default("")
+  /// The calendar day in the business's time zone.
   date          DateTime   @db.Date
   createdAt     DateTime   @default(now())
   customerName  String     @default("")
   customerPhone String     @default("")
-  subtotal      Decimal    @db.Decimal(14, 2)
-  discount      Decimal    @default(0) @db.Decimal(14, 2)
-  total         Decimal    @db.Decimal(14, 2)
-  /// CASH | BKASH | NAGAD | CARD
+  subtotal      Decimal    @db.Decimal(14, 3)
+  discount      Decimal    @default(0) @db.Decimal(14, 3)
+  taxName       String     @default("")
+  taxRate       Decimal    @default(0) @db.Decimal(6, 3)
+  taxInclusive  Boolean    @default(false)
+  tax           Decimal    @default(0) @db.Decimal(14, 3)
+  total         Decimal    @db.Decimal(14, 3)
+  /// Name of the payment method at the time.
   method        String
-  received      Decimal    @db.Decimal(14, 2)
-  change        Decimal    @db.Decimal(14, 2)
+  isCash        Boolean    @default(false)
+  received      Decimal    @db.Decimal(14, 3)
+  change        Decimal    @db.Decimal(14, 3)
   cashier       User       @relation("cashier", fields: [cashierId], references: [id])
   cashierId     String
   voidedAt      DateTime?
@@ -66,30 +189,23 @@ model Sale {
   voidedById    String?
   items         SaleItem[]
 
-  @@index([date])
+  @@unique([businessId, memoNo])
+  @@unique([businessId, clientKey])
+  @@index([businessId, date])
 }
 
 /// Name and price are copies from the moment of sale.
 model SaleItem {
-  id        String    @id @default(uuid())
+  id        String   @id @default(uuid())
   position  Int
   name      String
-  unitPrice Decimal   @db.Decimal(10, 2)
+  unitPrice Decimal  @db.Decimal(14, 3)
   quantity  Int
-  subtotal  Decimal   @db.Decimal(14, 2)
-  sale      Sale      @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  subtotal  Decimal  @db.Decimal(14, 3)
+  sale      Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
   saleId    String
-  food      FoodItem? @relation(fields: [foodId], references: [id], onDelete: SetNull)
-  foodId    String?
+  product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productId String?
 
   @@index([saleId])
-}
-
-/// What the memo says about the shop (one row).
-model Shop {
-  id      Int    @id @default(1)
-  name    String @default("Supershop")
-  address String @default("")
-  phone   String @default("")
-  footer  String @default("Thank you. Please come again.")
 }
