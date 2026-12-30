@@ -2,6 +2,26 @@
 
 Point of sale for a shop of any kind. A setup wizard shapes it to the business; the cashier sells and prints a memo.
 
+## Screenshots
+
+All shown with a demo shop and made-up data.
+
+### Counter
+![Counter: product grid, current memo and totals](docs/screenshots/counter.png)
+
+### Dashboard
+![Dashboard: sales, profit, best sellers and low stock](docs/screenshots/dashboard.png)
+
+| Payment with QR | Cash memo |
+| --- | --- |
+| ![Payment window with bKash QR](docs/screenshots/payment.png) | ![Printed-style cash memo](docs/screenshots/memo.png) |
+| **Products** | **Inventory** |
+| ![Product list](docs/screenshots/products.png) | ![Stock levels and value](docs/screenshots/inventory.png) |
+| **Reports** | **Payment QR poster** |
+| ![Reports and profit](docs/screenshots/reports.png) | ![Payment numbers and QR codes](docs/screenshots/payment-qr.png) |
+
+<img src="docs/screenshots/mobile.png" alt="Dashboard on a phone" width="260">
+
 ## What works today
 
 | Menu | |
