@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/Button";
 import { Badge, FormDialog, SearchBox, Section, Stat, Table, Tabs, Toolbar } from "@/components/ui/kit";
 import { fullName, matchesSearch } from "@/features/calc";
 import { Page, useAmount } from "@/features/shared";
+import { PrintButton } from "@/features/Print";
 import { useBusiness } from "@/lib/business";
 import { downloadCsv } from "@/lib/csv";
 import { useLoad } from "@/lib/hooks";
@@ -45,6 +46,14 @@ export function InventoryPage() {
         <Button variant="secondary" onClick={() => downloadCsv("stock.csv", [["Product", "Stock", "Minimum", "Cost", "Value"], ...tracked.map((p) => [p.full, p.stock, p.minStock, p.costPrice, p.stock * p.costPrice])])}>
           <Download className="h-4 w-4" /> {t("Export")}
         </Button>
+        <PrintButton
+          title={t("Stock")}
+          sections={() => [{
+            head: [t("Product"), t("In stock"), t("Minimum"), t("Cost"), t("Value")],
+            figures: [1, 2, 3, 4],
+            rows: [...tracked.map((p) => [p.full, number(p.stock), number(p.minStock), money(p.costPrice), money(Math.round(Math.max(p.stock, 0) * p.costPrice * 100) / 100)]), [t("Total"), "", "", "", money(Math.round(value * 100) / 100)]],
+          }]}
+        />
       </Toolbar>
       <Section>
         {tab === "lots" ? (

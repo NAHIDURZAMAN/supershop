@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { Badge, FormDialog, SearchBox, Section, Stat, Table, Toolbar, type FormField } from "@/components/ui/kit";
 import { Page, PayDialog } from "@/features/shared";
+import { PrintButton } from "@/features/Print";
 import { useBusiness } from "@/lib/business";
 import { downloadCsv } from "@/lib/csv";
 import { useLoad } from "@/lib/hooks";
@@ -47,6 +48,15 @@ export function CustomersPage() {
         <Button variant="secondary" disabled={!all.length} onClick={() => downloadCsv("customers.csv", [["Name", "Phone", "Email", "Address", "Purchases", "Due"], ...all.map((c) => [c.name, c.phone, c.email, c.address, c.purchases, c.due])])}>
           <Download className="h-4 w-4" /> {t("Export")}
         </Button>
+        <PrintButton
+          title={t("Customers")}
+          disabled={!all.length}
+          sections={() => [{
+            head: [t("Name"), t("Phone"), t("Total purchases"), t("Due")],
+            figures: [2, 3],
+            rows: [...all.map((c) => [c.name, c.phone, money(c.purchases), money(c.due)]), [t("Total"), "", money(all.reduce((s, c) => s + c.purchases, 0)), money(all.reduce((s, c) => s + c.due, 0))]],
+          }]}
+        />
         <Button onClick={() => setEditing({ item: null })}><Plus className="h-4 w-4" /> {t("Add customer")}</Button>
       </Toolbar>
       <Section>

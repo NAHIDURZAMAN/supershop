@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/Button";
 import { confirmDialog } from "@/components/ui/ConfirmDialog";
 import { Badge, FormDialog, Section, Stat, Table, Toolbar } from "@/components/ui/kit";
 import { DateRange, Page, useAmount, useRange } from "@/features/shared";
+import { PrintButton } from "@/features/Print";
 import { useBusiness } from "@/lib/business";
 import { downloadCsv } from "@/lib/csv";
 import { useLoad } from "@/lib/hooks";
@@ -30,6 +31,16 @@ export function ExpensesPage() {
         <Button variant="secondary" disabled={!good.length} onClick={() => downloadCsv("expenses.csv", [["Date", "Category", "Note", "Method", "Amount", "By"], ...good.map((e) => [e.date, e.category, e.note, e.method, e.amount, e.userName])])}>
           <Download className="h-4 w-4" /> {t("Export")}
         </Button>
+        <PrintButton
+          title={t("Expenses")}
+          subtitle={`${date(range.from)} — ${date(range.to)}`}
+          disabled={!good.length}
+          sections={() => [{
+            head: [t("Date"), t("What for"), t("Note"), t("Payment method"), t("By"), t("Amount")],
+            figures: [5],
+            rows: [...good.map((e) => [date(e.date), e.category, e.note, t(e.method), e.userName, money(e.amount)]), [t("Total"), "", "", "", "", money(good.reduce((s, e) => s + e.amount, 0))]],
+          }]}
+        />
         <Button onClick={() => setAdding(true)}><Plus className="h-4 w-4" /> {t("Add expense")}</Button>
       </Toolbar>
       <div className="grid gap-3 sm:grid-cols-2">

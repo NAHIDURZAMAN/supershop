@@ -7,6 +7,7 @@ import { Modal } from "@/components/ui/Modal";
 import { Badge, FormDialog, SearchBox, Section, Stat, Table } from "@/components/ui/kit";
 import { MemoDialog } from "@/features/Memo";
 import { DateRange, Page, PayDialog, useRange } from "@/features/shared";
+import { PrintButton } from "@/features/Print";
 import { useBusiness } from "@/lib/business";
 import { downloadCsv } from "@/lib/csv";
 import { errorMessage } from "@/lib/errors";
@@ -57,6 +58,19 @@ export function SalesPage({ user }: { user: User }) {
               {t("With dues")}
             </label>
             <Button variant="secondary" onClick={exportCsv} disabled={!sales.length}><Download className="h-4 w-4" /> {t("Export")}</Button>
+            <PrintButton
+              title={t("Sales")}
+              subtitle={searching ? undefined : `${date(range.from)} — ${date(range.to)}`}
+              disabled={!sales.length}
+              sections={() => [{
+                head: [t("Memo"), t("Date & time"), t("Customer"), t("Cashier"), t("Paid by"), t("Due"), t("Total")],
+                figures: [5, 6],
+                rows: [
+                  ...sales.map((s) => [`#${s.memoNo}${s.voidedAt ? ` (${t("VOID")})` : ""}`, date(s.createdAt, true), s.customerName || s.customerPhone, s.cashier, s.method.split(" + ").map(t).join(" + "), s.due ? money(s.due) : "", money(s.voidedAt ? 0 : s.total)]),
+                  [t("Total"), "", "", "", "", money(sum(good.map((s) => s.due))), money(sum(good.map((s) => s.total)))],
+                ],
+              }]}
+            />
           </>
         ) : (
           <p className="text-sm text-gray-600">{t("Your memos of today.")}</p>

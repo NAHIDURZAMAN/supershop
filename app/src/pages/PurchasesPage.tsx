@@ -9,6 +9,7 @@ import { Modal } from "@/components/ui/Modal";
 import { Badge, FormDialog, Section, Stat, Table, Tabs, Toolbar } from "@/components/ui/kit";
 import { fullName } from "@/features/calc";
 import { Page, PayDialog, useAmount } from "@/features/shared";
+import { PrintButton } from "@/features/Print";
 import { useBusiness } from "@/lib/business";
 import { errorMessage } from "@/lib/errors";
 import { useLoad } from "@/lib/hooks";
@@ -37,6 +38,15 @@ export function PurchasesPage() {
       <Toolbar>
         <Tabs value={tab} onChange={setTab} tabs={[{ id: "purchases", label: t("Purchases") }, { id: "suppliers", label: t("Suppliers") }]} />
         <span className="ml-auto" />
+        <PrintButton
+          title={tab === "purchases" ? t("Purchases") : t("Suppliers")}
+          disabled={tab === "purchases" ? !list.length : !people.length}
+          sections={() => [
+            tab === "purchases"
+              ? { head: [t("No."), t("Date"), t("Supplier"), t("Status"), t("Total"), t("Paid")], figures: [4, 5], rows: list.map((p) => [`P${p.number}`, date(p.date), p.supplier, p.status === "received" ? t("Received") : t("Ordered"), money(p.total), money(p.paid)]) }
+              : { head: [t("Name"), t("Phone"), t("Goods received"), t("Due")], figures: [2, 3], rows: people.map((s) => [s.name, s.phone, money(s.purchases), money(s.due)]) },
+          ]}
+        />
         <Button variant="secondary" onClick={() => setSupplier({ item: null })}><Plus className="h-4 w-4" /> {t("Add supplier")}</Button>
         <Button disabled={!people.length} title={people.length ? "" : t("Add a supplier first")} onClick={() => setAdding(true)}><Plus className="h-4 w-4" /> {t("New purchase")}</Button>
       </Toolbar>

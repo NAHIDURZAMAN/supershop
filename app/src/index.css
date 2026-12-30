@@ -37,6 +37,9 @@ body {
 .print-only { display: none; }
 @media print {
   @page { margin: 0; }
+  /* Full-page documents keep a margin on every sheet. */
+  @page report { margin: 12mm; }
+  .report-sheet { page: report; }
   html, body { background: #fff !important; }
   #root, body > div:not(.print-only) { display: none !important; }
   .print-only { display: block; }

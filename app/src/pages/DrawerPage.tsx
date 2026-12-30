@@ -4,6 +4,7 @@ import { api } from "@/api";
 import { Button } from "@/components/ui/Button";
 import { Badge, FormDialog, Section, Table } from "@/components/ui/kit";
 import { Page, useAmount } from "@/features/shared";
+import { PrintButton } from "@/features/Print";
 import { useBusiness } from "@/lib/business";
 import { useLoad } from "@/lib/hooks";
 
@@ -41,7 +42,20 @@ export function DrawerPage() {
           </>
         )}
       </div>
-      <Section title={t("Past shifts")}>
+      <Section
+        title={t("Past shifts")}
+        actions={
+          <PrintButton
+            title={t("Cash drawer")}
+            disabled={!data?.past.length}
+            sections={() => [{
+              head: [t("Cashier"), t("Opened"), t("Closed"), t("Expected"), t("Counted"), t("Difference"), t("Note")],
+              figures: [3, 4, 5],
+              rows: data!.past.map((s) => [s.userName, date(s.openedAt, true), s.closedAt ? date(s.closedAt, true) : "", money(s.expectedCash), money(s.countedCash ?? 0), money(Math.round(((s.countedCash ?? 0) - s.expectedCash) * 1000) / 1000), s.note]),
+            }]}
+          />
+        }
+      >
         <Table
           rows={data?.past ?? []}
           empty={t("Nothing yet.")}

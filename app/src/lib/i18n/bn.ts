@@ -573,4 +573,5 @@ export const bn: Record<string, string> = {
   "transfer": "স্থানান্তর",
   "Memo number to follow": "মেমো নম্বর পরে হবে",
   "Sale saved on this computer": "বিক্রিটি এই কম্পিউটারে রাখা হলো",
+  "Printed": "প্রিন্টের সময়",
 };

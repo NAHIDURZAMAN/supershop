@@ -3,6 +3,7 @@ import { Printer, QrCode } from "lucide-react";
 import type { User } from "@/api";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/kit";
+import { Letterhead } from "@/features/Print";
 import { CopyNumber, hasPayCode, QrImage } from "@/features/PayCode";
 import { Page, Printout } from "@/features/shared";
 import { useBusiness } from "@/lib/business";
@@ -36,8 +37,8 @@ export function PayCodesPage({ user }: { user: User }) {
         ))}
       </div>
       <Printout>
-        <div className="bg-[#fff] p-8 text-center text-[#000]">
-          <h1 className="mb-6 text-3xl font-bold">{business.name}</h1>
+        <div className="report-sheet bg-[#fff] text-center text-[#000]">
+          <Letterhead title={t("Payment QR")} />
           <div className="grid grid-cols-2 gap-8">
             {methods.map((m) => (
               <div key={m.id} className="flex break-inside-avoid flex-col items-center gap-1 border border-[#000] p-4">
